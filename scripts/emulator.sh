@@ -70,7 +70,8 @@ stop_emulators() {
   local serial
   for serial in ${(f)"$(emulator_serials)"}; do
     echo "Stopping $(adb -s "$serial" emu avd name 2>/dev/null | head -1 | tr -d '\r') on $serial"
-    adb -s "$serial" emu kill > /dev/null
+    # adb still lists an emulator for a moment after its process is gone, and its console refuses the connection by then, so only the wait below decides
+    adb -s "$serial" emu kill > /dev/null || echo "$serial did not take the stop command; waiting for its process to exit all the same"
   done
 
   # The console closes before the snapshot is saved, so the process exiting is the real signal
