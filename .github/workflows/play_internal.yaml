@@ -56,8 +56,8 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6
         with:
-          # The default provider is proprietary and free only for public repos, and copies of this workflow can be private.
-          cache-provider: basic
+          # The enhanced provider is proprietary and free only for public repos, and copies of this workflow can be private.
+          cache-provider: ${{ github.event.repository.private && 'basic' || 'enhanced' }}
 
       - name: Build the bundle signed with the upload key
         env:
