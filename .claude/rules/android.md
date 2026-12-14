@@ -25,4 +25,5 @@
 
 - Install the repo's pre-commit hooks with `pre-commit install`.
 - GitHub Actions run on every push: `android-ci` (build, lint, unit tests) and the pre-commit hooks. The emulator tests run locally only.
+- A public repo with slow CI can split `android-ci` into parallel jobs by listing each job's Gradle tasks in `.github/android_ci_parts.json`; the workflow header shows the format.
 - Every merge to `main` publishes to the Play Store internal testing track through the shared `play_internal.yaml`, versioned by commit count, and to the closed testing track ("Alpha") too while that has a live release. The workflow header names the repo secrets it needs.
