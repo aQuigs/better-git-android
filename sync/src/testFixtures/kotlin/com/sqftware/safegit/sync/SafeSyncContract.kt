@@ -351,6 +351,68 @@ abstract class SafeSyncContract(tempParent: File? = null, workTreeParent: File? 
     }
 
     @Test
+    fun neverPutsMarkersInAFileAnAppReads() {
+        val paths = listOf(".notes/plugins.json", ".notes/themes/dark.css", ".linterrc", "board.canvas", "data.JSON")
+        for (path in paths) laptop.write(path, "[\n  1\n]")
+        laptop.commitAndPush("app files")
+        sync()
+        for (path in paths) laptop.write(path, "[\n  2\n]")
+        laptop.commitAndPush("laptop's app files")
+        val remoteHead = git.ok(remote, "rev-parse", "main")
+        for (path in paths) files.write(path, "[\n  3\n]")
+
+        val asked = asked(sync())
+        assertEquals(paths.sorted(), asked.map { it.path })
+        for (path in paths) assertEquals("[\n  3\n]", files.read(path))
+        assertEquals(remoteHead, git.ok(remote, "rev-parse", "main"))
+
+        val (keptHere, keptThere) = paths.partition { it.startsWith(".") }
+        val choices = asked.associateWith { if (it.path in keptHere) Keep.LOCAL else Keep.REMOTE }
+        assertEquals(SyncResult.Synced(pulled = 1, pushed = 1), sync(choices = choices))
+        laptopPull()
+        for (repo in listOf(files, laptop)) {
+            for (path in keptHere) assertEquals("[\n  3\n]", repo.read(path))
+            for (path in keptThere) assertEquals("[\n  2\n]", repo.read(path))
+        }
+    }
+
+    @Test
+    fun keepsEitherSidesVersionOfAFileOneSideRenamed() {
+        // Each file is named for who renamed it and which side is kept
+        val names = listOf("board.canvas", "photo.png").flatMap { file ->
+            listOf("phone", "laptop").flatMap { by -> Keep.entries.map { "$by-$it-$file" } }
+        }
+        fun text(name: String, by: String) =
+            (if (name.endsWith(".png")) "\u0000" else "") + (1..30).joinToString("") { "$name $it\n" } + "edited by $by\n"
+        fun edit(folder: File, by: String) {
+            for (name in names) {
+                val old = folder.resolve("old-$name")
+                if (name.startsWith(by)) old.delete().also { folder.write(name, text(name, by)) } else old.writeText(text(name, by))
+            }
+        }
+        for (name in names) laptop.write("old-$name", text(name, "nobody"))
+        laptop.commitAndPush("files")
+        sync()
+        edit(laptop, "laptop")
+        laptop.commitAndPush("laptop edits")
+        edit(files, "phone")
+
+        val asked = asked(sync())
+        assertEquals(names.sorted(), asked.map { it.path })
+        assertTrue(asked.toString(), asked.all { it.local != null && it.remote != null })
+
+        val result = sync(choices = asked.associateWith { if ("-LOCAL-" in it.path) Keep.LOCAL else Keep.REMOTE })
+        assertEquals(SyncResult.Synced(pulled = 1, pushed = 1), result)
+        laptopPull()
+        for (folder in listOf(files, laptop)) {
+            for (name in names) {
+                assertEquals(text(name, if ("-LOCAL-" in name) "phone" else "laptop"), folder.read(name))
+                assertFalse(name, folder.resolve("old-$name").exists())
+            }
+        }
+    }
+
+    @Test
     fun asksWhichVersionOfABinaryFileToKeep() {
         binaryConflict()
 
@@ -441,24 +503,89 @@ abstract class SafeSyncContract(tempParent: File? = null, workTreeParent: File? 
     }
 
     @Test
+    fun asksAboutEveryFileAtOnce() {
+        binaryConflict()
+        laptop.write("notes.md", "one\nLAPTOP\nthree\n")
+        laptop.commitAndPush("laptop edit")
+        files.resolve("notes.md").delete()
+
+        val asked = asked(sync())
+
+        assertEquals(listOf("notes.md", "photo.png"), asked.map { it.path })
+        assertEquals(SyncResult.Synced(pulled = 2, pushed = 1), sync(choices = asked.associateWith { Keep.LOCAL }))
+    }
+
+    @Test
     fun answersAChoiceThatKeepingAnotherRaises() {
-        val photo = ByteArray(2000) { (it % 251).toByte() }
-        laptop.resolve("photo.png").writeBytes(photo)
-        laptop.commitAndPush("photo")
+        val draft = (1..30).joinToString("") { "line $it\n" }
+        laptop.write("draft.md", draft)
+        laptop.commitAndPush("draft")
         sync()
-        val laptops = photo.copyOf().also { it[0] = 9 }
-        laptop.resolve("photo.png").writeBytes(laptops)
-        laptop.commitAndPush("laptop photo")
-        // Renamed and edited a little on the phone, so git still pairs the rename
-        files.resolve("photo.png").renameTo(files.resolve("pic.png"))
-        files.resolve("pic.png").writeBytes(photo.copyOf().also { it[1999] = 7 })
+        laptop.write("draft.md", draft + "LAPTOP\n")
+        laptop.write("plan/week.md", "this week\n")
+        laptop.commitAndPush("laptop plans")
+        files.resolve("draft.md").renameTo(files.resolve("plan"))
 
-        var result = sync()
-        repeat(3) { (result as? SyncResult.Choose)?.let { asked -> result = sync(choices = asked.choices.associateWith { Keep.REMOTE }) } }
+        val first = asked(sync())
+        assertEquals(listOf("plan"), first.map { it.path })
+        // Without its new name, the phone's rename only deletes the draft, which the laptop edited
+        val both = asked(sync(choices = first.associateWith { Keep.REMOTE }))
+        assertEquals(listOf("draft.md", "plan"), both.map { it.path })
 
-        assertTrue(result.toString(), result is SyncResult.Synced || result == SyncResult.UpToDate)
-        assertTrue(laptops.contentEquals(files.resolve("photo.png").readBytes()))
-        assertFalse(files.resolve("pic.png").exists())
+        assertEquals(SyncResult.Synced(pulled = 1, pushed = 0), sync(choices = both.associateWith { Keep.REMOTE }))
+        assertEquals(draft + "LAPTOP\n", files.read("draft.md"))
+        assertEquals("this week\n", files.read("plan/week.md"))
+    }
+
+    @Test
+    fun aFileRenamedToANameTheOtherSideAddedLosesNeither() {
+        val settings = (1..30).joinToString("") { "line $it\n" }
+        laptop.write("old.json", settings)
+        laptop.commitAndPush("settings")
+        sync()
+        laptop.resolve("old.json").delete()
+        laptop.write("new.json", settings + "LAPTOP\n")
+        laptop.commitAndPush("laptop renames")
+        files.write("old.json", "PHONE\n$settings")
+        files.write("new.json", "the phone's own\n")
+
+        val first = asked(sync())
+        assertEquals(listOf("new.json"), first.map { it.path })
+        val both = asked(sync(choices = first.associateWith { Keep.LOCAL }))
+        assertEquals(listOf("new.json", "old.json"), both.map { it.path })
+
+        assertEquals(SyncResult.Synced(pulled = 1, pushed = 1), sync(choices = both.associateWith { Keep.LOCAL }))
+        laptopPull()
+        for (folder in listOf(files, laptop)) {
+            assertEquals("PHONE\n$settings", folder.read("old.json"))
+            assertEquals("the phone's own\n", folder.read("new.json"))
+        }
+    }
+
+    @Test
+    fun aRenamedFileKeptOverAFolderNeverGetsMarkers() {
+        val draft = (1..30).joinToString("") { "line $it\n" }
+        laptop.write("draft.md", draft + "end\n")
+        laptop.commitAndPush("draft")
+        sync()
+        laptop.write("draft.md", draft + "LAPTOP\n")
+        laptop.write("plan/week.md", "this week\n")
+        laptop.commitAndPush("laptop plans")
+        files.resolve("draft.md").delete()
+        files.write("plan", draft + "PHONE\n")
+
+        val first = asked(sync())
+        assertEquals(listOf("plan"), first.map { it.path })
+        val both = asked(sync(choices = first.associateWith { Keep.LOCAL }))
+        assertEquals(listOf("draft.md", "plan"), both.map { it.path })
+
+        val choices = both.associateWith { if (it.path == "plan") Keep.LOCAL else Keep.REMOTE }
+        assertEquals(SyncResult.Synced(pulled = 1, pushed = 1), sync(choices = choices))
+        laptopPull()
+        for (folder in listOf(files, laptop)) {
+            assertEquals(draft + "PHONE\n", folder.read("plan"))
+            assertEquals(draft + "LAPTOP\n", folder.read("draft.md"))
+        }
     }
 
     @Test
@@ -1038,6 +1165,24 @@ abstract class SafeSyncContract(tempParent: File? = null, workTreeParent: File? 
         assertTrue(files.read("lib/lib.md"), "PHONE" in files.read("lib/lib.md") && "LAPTOP" in files.read("lib/lib.md"))
         assertEquals(remoteHead, git.ok(remote, "rev-parse", "main"))
         assertEquals(libraryHead, git.ok(library.resolve("../lib.git"), "rev-parse", "main"))
+    }
+
+    @Test
+    fun neverPutsMarkersInASubmoduleInAHiddenFolder() {
+        val library = libraryRepo()
+        recordSubmodule(laptop, ".app/theme", "../lib.git", git.ok(library, "rev-parse", "HEAD"))
+        sync()
+        library.write("lib.md", "LAPTOP\n")
+        library.commitAndPush("laptop library edit")
+        files.write(".app/theme/lib.md", "PHONE\n")
+
+        val asked = asked(sync())
+        assertEquals(listOf(".app/theme/lib.md"), asked.map { it.path })
+        assertEquals("PHONE\n", files.read(".app/theme/lib.md"))
+
+        val result = sync(choices = asked.associateWith { Keep.LOCAL })
+        assertTrue(result.toString(), result is SyncResult.Synced)
+        assertEquals("PHONE", git.ok(library.resolve("../lib.git"), "show", "main:lib.md"))
     }
 
     @Test

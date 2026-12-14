@@ -1,6 +1,7 @@
 #!/bin/bash
 # Drives the debug build on the emulator through a whole sync story against a repo this Mac serves, playing the laptop
-# itself: connect an empty folder, sync, conflict on one line, resolve it on the resolve screen, then choose a version of a binary.
+# itself: connect an empty folder, sync, conflict on one line, resolve it on the resolve screen, then choose a version of a binary
+# and of a settings file.
 # Then automatic syncs: one pulls, one waits while a file is being saved, and one leaves a conflict for the user.
 # Last, the sync history, and finding a deleted note in the repo's files to restore it once the conflict is resolved.
 # Wipes the app's data and /sdcard/Documents/Notes. Shots land in screenshots/e2e/.
@@ -215,6 +216,28 @@ await "Synced"
 laptop pull -q
 cmp -s $WORK/phone.png $WORK/laptop/photo.png || fail "the phone's photo did not reach the laptop"
 [ ! -e $WORK/laptop/daily/2026-10-13.md ] || fail "the phone's deletion did not reach the laptop"
+
+echo "== Both change an app's settings file, which never gets markers"
+theme() { printf '{\n  "theme": "%s"\n}\n' "$1"; }
+mkdir -p $WORK/laptop/.app
+theme light > $WORK/laptop/.app/settings.json
+laptop add .app && laptop commit -qm "Settings" && laptop push -q
+tap "Sync"
+sleep 2
+await "Synced"
+phone_writes .app/settings.json '{\n  "theme": "dark"\n}\n'
+theme sepia > $WORK/laptop/.app/settings.json
+laptop commit -qam "Laptop's theme" && laptop push -q
+tap "Sync"
+await ".app/settings.json"
+await "Keep the remote's" 10
+shot choose-settings
+[ "$(adb shell cat $FOLDER/.app/settings.json)" == "$(theme dark)" ] || fail "the settings changed before the user chose"
+tap "Keep the remote's"
+tap "Sync with these choices"
+sleep 2
+await "Synced"
+[ "$(adb shell cat $FOLDER/.app/settings.json)" == "$(theme sepia)" ] || fail "the laptop's settings did not reach the phone"
 
 echo "== The server is out of reach"
 adb reverse --remove tcp:$PORT

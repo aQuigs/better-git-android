@@ -1,6 +1,7 @@
 package com.sqftware.safegit.work
 
 import com.sqftware.safegit.repos.SavedRepo
+import com.sqftware.safegit.sync.Choice
 import com.sqftware.safegit.sync.Problem
 import com.sqftware.safegit.sync.SyncResult
 import org.junit.Assert.assertEquals
@@ -43,6 +44,14 @@ class SyncNoticesTest {
         after(SyncResult.Conflict(listOf("notes.md")))
 
         assertEquals(listOf("show CONFLICT_AHEAD", "show CONFLICT"), board.events)
+    }
+
+    @Test
+    fun showsAChoiceOnceHoweverOftenAnAppSavesTheFile() {
+        after(SyncResult.Choose(listOf(Choice(".app/settings.json", "a", "b"))))
+        after(SyncResult.Choose(listOf(Choice(".app/settings.json", "c", "b"))))
+
+        assertEquals(listOf("show CHOOSE"), board.events)
     }
 
     @Test

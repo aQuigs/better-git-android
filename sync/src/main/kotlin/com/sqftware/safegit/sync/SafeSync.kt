@@ -60,9 +60,10 @@ sealed interface SyncResult {
 }
 
 /**
- * A path the two sides changed in ways conflict markers cannot show: a binary file, an edit against a delete, a file
- * against a folder, or names that differ only by case. [local] and [remote] are what each side holds there, a file's or
- * folder's object, or null for nothing; a [Keep] answers the choice only while both still hold the same.
+ * A path the two sides changed in ways conflict markers cannot show: a binary file, one an app reads, an edit against a
+ * delete, a file against a folder, or names that differ only by case. [local] and [remote] are what each side holds
+ * there, a file's or folder's object, or null for nothing; a [Keep] answers the choice only while both still hold the
+ * same.
  */
 data class Choice(val path: String, val local: String?, val remote: String?)
 
@@ -336,49 +337,64 @@ class SafeSync(
             val ours = spelling?.of("HEAD") ?: "HEAD"
 
             var merge = git.mergeTree(mergeBase, ours, upstreamHead)
-            var asked = ask(unresolved(merge, spelling), ours, upstreamHead)
+            var asked = clashes(merge, ours, upstreamHead, spelling)
             // A choice made against other versions could undo an edit made since, so those are asked again. Keeping one
             // side can raise a choice of its own, such as the other end of a rename, so rounds go on while each is answered
             val answered = mutableMapOf<Choice, Keep>()
             while (asked.isNotEmpty() && asked.all { it in choices } && !answered.keys.containsAll(asked)) {
                 asked.associateWithTo(answered) { choices.getValue(it) }
                 val (keptBase, keptOurs, keptTheirs) = keep(answered, mergeBase, ours, upstreamHead)
-                merge = git.mergeTree(keptBase, keptOurs, keptTheirs)
-                asked = ask(unresolved(merge, spelling), ours, upstreamHead)
-            }
-            if (asked.isNotEmpty()) {
-                // With those already answered, as the next sync must apply them again to reach these
-                return Combined.Choose((answered.keys + asked).distinct())
+                // Now that both sides hold a kept file, git would merge one renamed onto its name into it
+                merge = git.mergeTree(keptBase, keptOurs, keptTheirs, renames = false)
+                asked = clashes(merge, ours, upstreamHead, spelling)
             }
 
-            if (merge.marked.isNotEmpty()) {
-                val tree = git.editTree(
-                    merge.tree,
-                    // The mode a side changed, as the merge took it
-                    merge.marked.joinToString("") { indexEntry(if (it.ours.mode == it.base?.mode) it.theirs.mode else it.ours.mode, markedBlob(it), it.path) },
-                )
-                return Combined.Marked(tree, merge.marked.map { it.path }.sorted())
+            val (marked, whole) = merge.conflicted.partition(::canMark)
+            val versions = whole.associateBy { it.choice }
+            if (asked.isNotEmpty() || !choices.keys.containsAll(versions.keys)) {
+                // Answering a clash merges again without renames, so a renamed file waits: it can be another choice by then
+                val steady = versions.keys.filter { asked.isEmpty() || it == choice(it.path, ours, upstreamHead) }
+                // With those already answered, as the next sync must apply them again to reach these
+                return Combined.Choose((answered.keys + asked + steady).distinct().sortedBy { it.path })
+            }
+
+            val entries = versions.map { (choice, file) ->
+                val kept = if (choices.getValue(choice) == Keep.LOCAL) file.ours else file.theirs
+                indexEntry(kept.mode, kept.blob, file.path)
+            } + marked.map {
+                // The mode a side changed, as the merge took it
+                indexEntry(if (it.ours.mode == it.base?.mode) it.theirs.mode else it.ours.mode, markedBlob(it), it.path)
+            }
+            val tree = if (entries.isEmpty()) merge.tree else git.editTree(merge.tree, entries.joinToString(""))
+
+            if (marked.isNotEmpty()) {
+                return Combined.Marked(tree, marked.map { it.path }.sorted())
             }
             // Nothing local is left once the remote already has it all, e.g. after resolving to its version
-            if (merge.tree == git.resolve("$upstreamHead^{tree}")) {
+            if (tree == git.resolve("$upstreamHead^{tree}")) {
                 return Combined.Commit(upstreamHead)
             }
-            return Combined.Commit(git.check("commit-tree", merge.tree, "-p", upstreamHead, "-m", message(upstreamHead, merge.tree)).stdout.trim())
+            return Combined.Commit(git.check("commit-tree", tree, "-p", upstreamHead, "-m", message(upstreamHead, tree)).stdout.trim())
         }
 
-        /** What [merge] cannot show with markers, including names a case-insensitive folder cannot hold side by side. */
-        private fun unresolved(merge: MergeTree, spelling: RemoteSpelling?): List<String> {
-            val unmarkable = merge.unmarkable + merge.marked.map { it.path }.filterNot(HeldConflict::canRecord)
-            if (spelling == null) return unmarkable.sorted()
+        private fun canMark(file: MergeTree.Conflicted) = file.text && held.canMark(file.path)
+
+        /** A choice for each path [merge] could not settle that is not simply two versions of one file. */
+        private fun clashes(merge: MergeTree, ours: String, theirs: String, spelling: RemoteSpelling?): List<Choice> {
+            // Two files that met on one name, where a rename brought one with the other side's edits merged into it
+            val met = merge.conflicted.filter { it.base == null && !canMark(it) && it.choice != choice(it.path, ours, theirs) }.map { it.path }
             // Git sees no conflict in names that differ only by case; the remote's own are not the local changes' doing
-            val clashes = caseClashes(git.check("ls-tree", "-r", "-z", "--name-only", merge.tree).stdout.paths())
-                .filter { group -> group.any { !spelling.has(it) } }
-            return (unmarkable + clashes.flatten()).distinct().sorted()
+            val byCase = if (spelling == null) emptyList() else {
+                caseClashes(git.check("ls-tree", "-r", "-z", "--name-only", merge.tree).stdout.paths())
+                    .filter { group -> group.any { !spelling.has(it) } }
+            }
+            // Git also names the old path of a file renamed on one side, which neither side has any more
+            return (merge.clashes + met + byCase.flatten()).distinct().sorted().map { choice(it, ours, theirs) }.filter { it.local != null || it.remote != null }
         }
 
-        // Git also names the old path of a file renamed on one side, which neither side has any more
-        private fun ask(paths: List<String>, ours: String, theirs: String) =
-            paths.map { Choice(it, git.resolve("$ours:$it"), git.resolve("$theirs:$it")) }.filter { it.local != null || it.remote != null }
+        /** What each side holds at [path] itself, whatever a merge would make of it. */
+        private fun choice(path: String, ours: String, theirs: String) =
+            Choice(path, git.resolve("$ours:$path"), git.resolve("$theirs:$path"))
 
         /**
          * [base], [ours] and [theirs] with each chosen path, a file or everything in a folder, made the same on both
