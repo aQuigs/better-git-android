@@ -80,8 +80,12 @@ PREFIX=$ROOT/data/data/com.termux/files/usr
 
 mkdir -p "$ASSETS/licenses"
 for PKG in $SEEN; do
+  # Termux names a license file copyright, or leaves it under the project's own name, COPYING
+  FILES=("$PREFIX/share/doc/$PKG"/copyright*)
+  [ -f "${FILES[0]}" ] || FILES=("$PREFIX/share/doc/$PKG"/COPYING*)
+
   # A package under several licenses ships one file each, which a rule keeps apart
-  for FILE in "$PREFIX/share/doc/$PKG"/copyright*; do
+  for FILE in "${FILES[@]}"; do
     if [ ! -f "$FILE" ]; then
       echo "Termux package $PKG ships no license file" >&2
       exit 1
