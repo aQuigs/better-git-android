@@ -69,10 +69,15 @@ internal class RepoGit(val cli: Git, val repo: Repo, val identity: Identity, val
 
     /**
      * Merges three trees. Git would guess that a file added to a folder the other side renamed belongs in the renamed
-     * one, and ask about a path neither side has; the file stays where it was added instead.
+     * one, and ask about a path neither side has; the file stays where it was added instead. Without [renames], a file
+     * renamed is one deleted and one added.
      */
-    fun mergeTree(base: String, ours: String, theirs: String) = MergeTree.parse(
-        probe("-c", "merge.directoryRenames=false", "merge-tree", "--write-tree", "-z", "--merge-base=$base", ours, theirs),
+    fun mergeTree(base: String, ours: String, theirs: String, renames: Boolean = true) = MergeTree.parse(
+        probe(
+            "-c", "merge.directoryRenames=false", "-c", "merge.renames=$renames",
+            // Git can exit as if all went well with markers of its own in a file, and says so only in these
+            "merge-tree", "--write-tree", "--messages", "-z", "--merge-base=$base", ours, theirs,
+        ),
     )
 
     /** [tree] with [entries], lines of `update-index -z --index-info`, applied to it. */

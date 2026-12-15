@@ -447,6 +447,6 @@ class SafeSyncSoakTest {
         const val SETTLE_ROUNDS = 10
         const val STEPS_SHOWN = 40
         // "plan" is a file or a folder, whichever a device makes first
-        val NAMES = listOf("notes.md", "todo.md", "ideas.md", "log/today.md", "log/older.md", "plan", "plan/week.md")
+        val NAMES = listOf("notes.md", "todo.md", "ideas.md", "log/today.md", "log/older.md", "plan", "plan/week.md", ".app/settings.json")
     }
 }

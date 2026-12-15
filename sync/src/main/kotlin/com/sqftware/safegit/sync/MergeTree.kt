@@ -8,12 +8,15 @@ import com.sqftware.safegit.git.GitResult
  */
 internal class MergeTree(
     val tree: String,
-    /** Files whose conflict markers can show both versions: two text versions of one file. */
-    val marked: List<Conflicted>,
-    /** Conflicts markers cannot show, such as a binary file, an edit against a delete or a file against a folder. */
-    val unmarkable: List<String>,
+    /** Files with two versions that could not be combined, under one name even where a side renamed its own. */
+    val conflicted: List<Conflicted>,
+    /** Conflicts that are not two versions of one file, such as an edit against a delete or a file against a folder. */
+    val clashes: List<String>,
 ) {
-    class Conflicted(val path: String, val base: Stage?, val ours: Stage, val theirs: Stage)
+    /** A file both sides changed; unless it is [text], the two versions are all git can tell. */
+    class Conflicted(val path: String, val text: Boolean, val base: Stage?, val ours: Stage, val theirs: Stage) {
+        val choice get() = Choice(path, ours.blob, theirs.blob)
+    }
 
     class Stage(val mode: String, val blob: String)
 
@@ -23,7 +26,8 @@ internal class MergeTree(
     }
 
     companion object {
-        private val TEXT = setOf("Auto-merging", "CONFLICT (contents)")
+        private const val BINARY = "CONFLICT (binary)"
+        private val ONE_FILE = setOf("Auto-merging", "CONFLICT (contents)", BINARY)
 
         /** Reads the output of `merge-tree --write-tree -z`. */
         fun parse(result: GitResult): MergeTree {
@@ -43,18 +47,18 @@ internal class MergeTree(
                 }
             }
 
-            val marked = stages.groupBy({ it.first }, { it.second to it.third }).mapNotNull { (path, entries) ->
+            val conflicted = stages.groupBy({ it.first }, { it.second to it.third }).mapNotNull { (path, entries) ->
                 val byStage = entries.toMap()
                 val ours = byStage[2]
                 val theirs = byStage[3]
-                val text = messages.filter { path in it.paths }.all { it.type in TEXT }
-                if (ours == null || theirs == null || !text || listOf(ours, theirs).any { it.mode !in Change.FILE_MODES }) null
-                else Conflicted(path, byStage[1], ours, theirs)
+                val types = messages.filter { path in it.paths }.map { it.type }
+                if (ours == null || theirs == null || !ONE_FILE.containsAll(types) || listOf(ours, theirs).any { it.mode !in Change.FILE_MODES }) null
+                else Conflicted(path, text = BINARY !in types, byStage[1], ours, theirs)
             }
-            val unmarkable = messages.filter { it.type.startsWith("CONFLICT") }.flatMap { it.shownPaths }
-                .filter { path -> marked.none { it.path == path } }.distinct().sorted()
-            if (!result.ok && marked.isEmpty() && unmarkable.isEmpty()) throw GitFailure("merge-tree", result)
-            return MergeTree(fields.first(), marked, unmarkable)
+            val clashes = messages.filter { it.type.startsWith("CONFLICT") }.flatMap { it.shownPaths }
+                .filter { path -> conflicted.none { it.path == path } }.distinct().sorted()
+            if (!result.ok && conflicted.isEmpty() && clashes.isEmpty()) throw GitFailure("merge-tree", result)
+            return MergeTree(fields.first(), conflicted, clashes)
         }
     }
 }

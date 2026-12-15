@@ -9,9 +9,20 @@ import java.io.File
  * resolution.
  */
 internal class HeldConflict(private val git: RepoGit, private val markers: Markers) {
+    /**
+     * Whether the file at [path] can hold markers until the user resolves them. The record keeps one path per line. One
+     * an app reads rather than the user, hidden or JSON, cannot: an app that fails to parse its settings may write empty
+     * ones over them, and markers gone that way would pass for the user's resolution and be pushed.
+     */
+    fun canMark(path: String): Boolean {
+        // With the folder's own path, as a submodule can sit in a hidden folder
+        val file = git.repo.workTree.resolve(path)
+        return "/." !in file.invariantSeparatorsPath && file.extension.lowercase() !in JSON && '\n' !in path && '\r' !in path
+    }
+
     /** Records a commit of [tree] on [parent] whose [paths] hold markers, and returns it. */
     fun record(tree: String, parent: String, paths: List<String>): String {
-        require(paths.all(::canRecord))
+        require(paths.all(::canMark))
         val commit = git.check("commit-tree", tree, "-p", parent, "-m", "$SUBJECT\n\n${paths.joinToString("\n")}").stdout.trim()
         git.check("update-ref", REF, commit)
         return commit
@@ -52,8 +63,7 @@ internal class HeldConflict(private val git: RepoGit, private val markers: Marke
         const val REF = "refs/safegit/conflict"
         private const val SUBJECT = "Conflict markers, never pushed"
 
-        /** The record keeps one path per line. */
-        fun canRecord(path: String) = '\n' !in path && '\r' !in path
+        private val JSON = setOf("json", "canvas")
 
         /** Whether the branch, at [head], is held at a conflict, whose commit holds edits this device never pushed. */
         fun isHeld(git: RepoGit, head: String?) = head != null && git.resolve(REF) == head

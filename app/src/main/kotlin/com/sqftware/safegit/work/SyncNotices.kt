@@ -52,7 +52,7 @@ class SyncNotices(private val dir: File, private val board: NoticeBoard, private
         if (next != last) write(repo.id, next)
     }
 
-    /** A notice, and what makes it new: the files and versions it is about. */
+    /** A notice, and what makes it new: the files it is about. Not their versions, as an app can save its own all day. */
     private class Need(val notice: Notice, about: List<String> = emptyList()) {
         val key = (listOf(notice.name) + about.sorted()).joinToString("\n")
     }
@@ -60,7 +60,7 @@ class SyncNotices(private val dir: File, private val board: NoticeBoard, private
     private fun need(result: SyncResult, failingSince: Long?) = when (result) {
         is SyncResult.Conflict -> Need(Notice.CONFLICT, result.paths)
         is SyncResult.ConflictAhead -> Need(Notice.CONFLICT_AHEAD, result.paths)
-        is SyncResult.Choose -> Need(Notice.CHOOSE, result.choices.map { "${it.path} ${it.local} ${it.remote}" })
+        is SyncResult.Choose -> Need(Notice.CHOOSE, result.choices.map { it.path })
         is SyncResult.Failed -> when {
             result.problem == Problem.SIGN_IN -> Need(Notice.SIGN_IN)
             failingSince != null && now() - failingSince >= FAILING_FOR.inWholeMilliseconds -> Need(Notice.FAILING)
