@@ -8,17 +8,19 @@ package com.sqftware.safegit.sync
 internal class Wipes(private val git: RepoGit) {
     /**
      * The paths to ask about before [tree], the folder as it is now, is committed on [head]: files, or a folder that is
-     * gone whole. A loss once asked about counts until it is committed or back, however few of its files are left.
+     * gone whole. A loss once asked about counts until it is committed or back, however few of its files are left. A
+     * file moved is not lost.
      */
     fun of(head: String, tree: String): List<String> {
         val changes = git.diff(head, tree).filter { it.old }
         val gone = changes.filter { !it.new }.map { it.path }
         val (apps, notes) = emptied(changes).partition { git.repo.isAppFile(it) }
 
-        val many = if (gone.size + notes.size < MANY) emptySet() else gone.intersect(unpaired(head, tree)) + notes
-        val lost = (if (many.size < MANY) emptySet() else many) + remembered().intersect((gone + notes).toSet())
+        val asked = remembered()
+        val unmoved = if (gone.size + notes.size < MANY && asked.isEmpty()) emptySet() else gone.intersect(unpaired(head, tree)) + notes
+        val lost = if (unmoved.size < MANY) unmoved.intersect(asked) else unmoved
         remember(lost)
-        return apps + topmost(lost, kept = names(head) - lost + names(tree))
+        return apps + topmost(lost, kept = names(head) - lost, now = names(tree))
     }
 
     /** [tree] with each of [paths] as [head] has it. */
@@ -48,16 +50,19 @@ internal class Wipes(private val git: RepoGit) {
         return kept.filter { it.newBlob in empty && it.oldBlob !in empty }.map { it.path }
     }
 
-    /** The files gone from [from] to [to] that git pairs with no new one: a file moved is not lost. */
+    /** The files gone from [from] to [to] that git pairs with no new one. */
     private fun unpaired(from: String, to: String) =
         git.check("diff-tree", "-r", "-z", "-M", "--diff-filter=D", "--name-only", from, to).stdout.paths().toSet()
 
     private fun names(tree: String) = git.check("ls-tree", "-r", "-z", "--name-only", tree).stdout.paths().toSet()
 
-    /** [paths], with the outermost folder in place of those in it wherever it holds none of [kept]. */
-    private fun topmost(paths: Set<String>, kept: Set<String>): List<String> {
-        val keptFolders = kept.flatMapTo(mutableSetOf(), ::foldersOf)
-        return paths.map { path -> foldersOf(path).firstOrNull { it !in keptFolders } ?: path }.distinct().sorted()
+    /**
+     * [paths], with the outermost folder in place of those in it wherever it holds none of the files [kept] or there
+     * [now], or a file is there in its place.
+     */
+    private fun topmost(paths: Set<String>, kept: Set<String>, now: Set<String>): List<String> {
+        val folders = (kept + now).flatMapTo(mutableSetOf(), ::foldersOf)
+        return paths.map { path -> foldersOf(path).firstOrNull { it !in folders || it in now } ?: path }.distinct().sorted()
     }
 
     private companion object {

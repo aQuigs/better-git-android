@@ -1,26 +1,26 @@
 package com.sqftware.safegit.sync
 
 /**
- * The remote's spelling of each file and folder in [upstreamHead], for a case-insensitive folder. Such a folder holds one
- * file under either spelling of its name, so a local file the remote spells in another case is the remote's file.
+ * How [model], a commit, spells each file and folder, for a case-insensitive folder. Such a folder holds one file under
+ * either spelling of its name, so a file another commit spells in another case is the same file.
  */
-internal class RemoteSpelling(private val git: RepoGit, private val upstreamHead: String) {
-    val paths = git.check("ls-tree", "-r", "-z", "--name-only", upstreamHead).stdout.paths().toSet()
+internal class Spelling(private val git: RepoGit, private val model: String) {
+    val paths = git.check("ls-tree", "-r", "-z", "--name-only", model).stdout.paths().toSet()
     private val folderPaths = paths.flatMap(::foldersOf).toSet()
     private val files = unambiguous(paths)
     private val folders = unambiguous(folderPaths)
 
-    /** Whether the remote has a file or folder under exactly [name]. */
+    /** Whether the model has a file or folder under exactly [name]. */
     fun has(name: String) = name in paths || name in folderPaths
 
     /**
-     * [commit]'s tree with each path the remote spells in another case, by its file name or a folder's, renamed to the
-     * remote's spelling; [commit] itself when there is none. Merged as two files, the two spellings would make a tree
+     * [commit]'s tree with each path the model spells in another case, by its file name or a folder's, renamed to the
+     * model's spelling; [commit] itself when there is none. Merged as two files, the two spellings would make a tree
      * the folder can never hold. Both sides and the merge base need respelling, or git would have to guess the rename
      * from the contents and see a conflict in any file that changed much.
      */
     fun of(commit: String): String {
-        val changes = git.diff(commit, upstreamHead)
+        val changes = git.diff(commit, model)
         val gone = changes.filter { it.oldMode != Change.ABSENT && it.newMode == Change.ABSENT }.associateBy { it.path }
         val added = changes.filter { it.oldMode == Change.ABSENT }.map { it.path }.toSet()
         fun inCommit(path: String) = if (path in paths) path !in added else path in gone

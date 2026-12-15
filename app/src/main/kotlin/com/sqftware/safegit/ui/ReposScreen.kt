@@ -374,9 +374,12 @@ private fun Choices(
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(choice.path, fontFamily = FontFamily.Monospace)
                 val shown by produceState<ChoicePreview?>(null) { value = withContext(previewing) { preview(choice) } }
-                shown?.let {
-                    if (lost) ChoicePreviewView(it, stringResource(R.string.lost_now), stringResource(R.string.lost_before)) else ChoicePreviewView(it)
-                } ?: Text(sides(choice), style = MaterialTheme.typography.bodySmall)
+                val loaded = shown
+                when {
+                    loaded == null -> if (!lost) Text(sides(choice), style = MaterialTheme.typography.bodySmall)
+                    lost -> ChoicePreviewView(loaded, stringResource(R.string.lost_now), stringResource(R.string.lost_before))
+                    else -> ChoicePreviewView(loaded)
+                }
                 KeepChips(kept[choice], lost) { kept[choice] = it }
             }
         }

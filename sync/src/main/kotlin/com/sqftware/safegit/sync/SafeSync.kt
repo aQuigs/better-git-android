@@ -299,35 +299,65 @@ class SafeSync(
         /**
          * Brings the submodules up to date and stages everything changed in the folder. Stops with the files that would
          * gain this device's conflict markers: those are never committed, whatever their names now, as the user may
-         * have renamed a file before resolving it. Stops too with those that look lost rather than deleted.
+         * have renamed a file before resolving it. Stops too with those that look lost rather than deleted, some of
+         * which may have just been [broughtBack].
          */
-        private fun stageLocalChanges(): SyncResult? {
+        private fun stageLocalChanges(broughtBack: Boolean = false): SyncResult? {
             submodules.bringUp()?.let { return it }
             step(Step.COMMIT)
+            // A killed sync may have staged what must not stay, such as the files of an ignore list that was lost then
+            if (!broughtBack) git.head()?.let(::stage)
             git.check("add", "--all", "--", ".", *submodules.excludes().toTypedArray())
             submodules.stage()
             val candidates = git.check("diff", "--cached", "--name-only", "--no-renames", "-z", "-G", markers.pattern).stdout.paths()
             val marked = candidates.filter { markerCount(":$it") > (if (git.head() == null) 0 else markerCount("HEAD:$it")) }
-            return if (marked.isEmpty()) settleLosses() else SyncResult.Conflict(marked)
+            return if (marked.isEmpty()) settleLosses(broughtBack) else SyncResult.Conflict(marked)
         }
 
-        /** Asks about the files the folder lost, or brings back those the user wants back. */
-        private fun settleLosses(): SyncResult? {
+        /**
+         * Asks about the files the folder lost, committing the rest so that no edit waits for the answer unsaved, or
+         * brings back those the user wants back.
+         */
+        private fun settleLosses(broughtBack: Boolean): SyncResult? {
             val head = git.head() ?: return null
             val tree = git.check("write-tree").stdout.trim()
-            val lost = choices(wipes.of(head, tree), tree, head)
-            if (!choices.keys.containsAll(lost)) return SyncResult.Choose(lost, lost = true)
-            val back = lost.filter { choices[it] == Keep.REMOTE }.map { it.path }
+            val lost = losses(head, tree)
+            if (!choices.keys.containsAll(lost)) {
+                stageWith(lost, head, tree)
+                // The next sync compares the folder with this commit, so the question must too, or its answer would not fit
+                return SyncResult.Choose(if (commitStaged()) losses(git.head()!!, tree) else lost, lost = true)
+            }
+
+            val back = lost.filter { choices[it] == Keep.REMOTE }
             if (back.isEmpty()) return null
+            if (broughtBack) return SyncResult.Failed(Problem.FOLDER_KEPT_CHANGING, back.joinToString("\n") { it.path })
 
             // What is there now, such as a file where a folder was, goes only once saved
             backups.record(git.check("commit-tree", tree, "-p", head, "-m", message("--cached")).stdout.trim(), now())
-            return when (val written = folder.write(tree, wipes.undo(head, tree, back))) {
-                is FolderUpdate.Result.Done -> stageLocalChanges()
+            return when (val written = folder.write(tree, stageWith(back, head, tree))) {
+                is FolderUpdate.Result.Done -> stageLocalChanges(broughtBack = true)
                 is FolderUpdate.Result.Blocked -> SyncResult.Failed(Problem.FOLDER_BLOCKED, written.paths.joinToString("\n"))
                 is FolderUpdate.Result.WriteFailed -> SyncResult.Failed(Problem.FOLDER_WRITE, written.detail)
             }
         }
+
+        private fun losses(head: String, tree: String) = choices(wipes.of(head, tree), tree, head)
+
+        /**
+         * Returns [tree], the folder as it is, with [lost] as [head] has them, and stages that. The folder cannot give the
+         * index all of it: only the index knows a file's mode, and that git follows it though it is ignored. With one of
+         * git's own files lost, such as .gitignore, the rest was staged wrong too, so nothing of it stays staged.
+         */
+        private fun stageWith(lost: List<Choice>, head: String, tree: String): String {
+            val undone = wipes.undo(head, tree, lost.map { it.path })
+            // A file added since to a folder spelled in another case belongs in the one brought back
+            val restored = if (git.ignoreCase) Spelling(git, head).of(undone) else undone
+            stage(if (lost.any { File(it.path).name.startsWith(".git") }) head else restored)
+            return restored
+        }
+
+        /** Stages [tree] whatever the folder holds, keeping the cached stats of each file that stays the same. */
+        private fun stage(tree: String) = git.check("read-tree", "-i", "-m", tree)
 
         private fun markerCount(blob: String): Int {
             if (git.resolve(blob) == null) return 0
@@ -366,7 +396,7 @@ class SafeSync(
          * That asks again about the choices answered [before], as the next sync needs those answers to get there.
          */
         private fun combine(upstreamHead: String, base: String, renames: Boolean = true, before: Set<Choice> = emptySet()): Combined {
-            val spelling = if (git.ignoreCase) RemoteSpelling(git, upstreamHead) else null
+            val spelling = if (git.ignoreCase) Spelling(git, upstreamHead) else null
             val sides = Sides(spelling?.of(base) ?: base, spelling?.of("HEAD") ?: "HEAD", upstreamHead)
 
             var merge = git.mergeTree(sides, renames)
@@ -418,7 +448,7 @@ class SafeSync(
         private fun canMark(file: MergeTree.Conflicted) = file.text && held.canMark(file.path)
 
         /** The paths [merge] of [sides] could not settle that are not simply two versions of one file. */
-        private fun clashes(merge: MergeTree, sides: Sides, spelling: RemoteSpelling?): List<String> {
+        private fun clashes(merge: MergeTree, sides: Sides, spelling: Spelling?): List<String> {
             // Two files that met on one name, where a rename brought one with the other side's edits merged into it
             val met = merge.conflicted.filter { it.base == null && !canMark(it) && it.choice != choice(it.path, sides) }.map { it.path }
             // Git sees no conflict in names that differ only by case; the remote's own are not the local changes' doing

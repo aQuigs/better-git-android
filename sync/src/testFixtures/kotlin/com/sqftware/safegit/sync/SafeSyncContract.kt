@@ -541,6 +541,169 @@ abstract class SafeSyncContract(tempParent: File? = null, workTreeParent: File? 
     }
 
     @Test
+    fun bringingBackAnIgnoreListKeepsItsFilesPrivate() {
+        laptop.write(".gitignore", "private/\n")
+        laptop.commitAndPush("ignore")
+        sync()
+        files.write("private/secret.md", "secret\n")
+
+        files.write(".gitignore", "")
+        assertEquals(listOf(".gitignore"), answering(Keep.REMOTE).map { it.path })
+        assertEquals(".gitignore\nnotes.md", git.ok(remote, "ls-tree", "-r", "--name-only", "main"))
+
+        // Or the user puts it back themselves after an automatic sync asked
+        files.write(".gitignore", "")
+        asked(sync(attended = false))
+        files.write(".gitignore", "private/\n")
+        assertEquals(SyncResult.UpToDate, sync())
+        assertEquals("secret\n", files.read("private/secret.md"))
+    }
+
+    @Test
+    fun forgetsWhatAKilledSyncStagedWithoutItsIgnoreList() {
+        laptop.write(".gitignore", "private/\n")
+        laptop.commitAndPush("ignore")
+        sync()
+        files.write("private/secret.md", "secret\n")
+        files.write(".gitignore", "")
+        sync(git.onFirst({ "write-tree" in it.args }) { GitResult(137, "", "Killed") })
+
+        files.write(".gitignore", "private/\n")
+
+        assertEquals(SyncResult.UpToDate, sync())
+        assertEquals(".gitignore\nnotes.md", git.ok(remote, "ls-tree", "-r", "--name-only", "main"))
+    }
+
+    @Test
+    fun asksAboutSettingsAnAppKeepsWriting() {
+        val settings = "[\n  \"one\"\n]\n"
+        laptop.write(".app/plugins.json", settings)
+        laptop.commitAndPush("settings")
+        sync()
+        files.write(".app/plugins.json", "[]")
+        fun rewriting() = git.onFirst({ "write-tree" in it.args }) { null.also { files.write(".app/plugins.json", "[]") } }
+
+        val asked = asked(sync(rewriting()))
+
+        assertEquals(SyncResult.UpToDate, sync(rewriting(), choices = asked.associateWith { Keep.REMOTE }))
+        assertEquals(settings, files.read(".app/plugins.json"))
+    }
+
+    @Test
+    fun bringsLostFilesBackAsTheyWere() {
+        val scripts = (1..12).map { "bin/$it.sh" }
+        for (path in scripts) laptop.write(path, "one\r\ntwo\r\n")
+        laptop.write(".app/workspace.json", "{ \"open\": 1 }\n")
+        laptop.commitAndPush("files")
+        // Rules that came after the files: git still follows the ignored one, and leaves the line endings be
+        laptop.write(".gitignore", "workspace.json\n")
+        laptop.write(".gitattributes", "* text=auto\n")
+        git.ok(laptop, "add", ".gitignore", ".gitattributes")
+        git.ok(laptop, "update-index", "--chmod=+x", *scripts.toTypedArray())
+        git.ok(laptop, "commit", "-qm", "rules")
+        git.ok(laptop, "push", "-q")
+        sync()
+        val remoteHead = git.ok(remote, "rev-parse", "main")
+        for (folder in listOf("bin", ".app")) files.resolve(folder).deleteRecursively()
+
+        assertEquals(listOf(".app", "bin"), answering(Keep.REMOTE).map { it.path }.sorted())
+
+        assertEquals(remoteHead, git.ok(remote, "rev-parse", "main"))
+        assertEquals("one\r\ntwo\r\n", files.read("bin/1.sh"))
+        assertEquals("{ \"open\": 1 }\n", files.read(".app/workspace.json"))
+        assertEquals(SyncResult.UpToDate, sync())
+    }
+
+    @Test
+    fun savesOtherEditsWhileALossWaitsForTheUser() {
+        laptop.write(".app/plugins.json", "[\n  \"one\"\n]\n")
+        laptop.commitAndPush("settings")
+        sync()
+        val remoteHead = git.ok(remote, "rev-parse", "main")
+        files.write(".app/plugins.json", "[]")
+        files.write("diary.md", "monday\n")
+
+        val asked = asked(sync(attended = false))
+        files.write("diary.md", "monday\ntuesday\n")
+
+        assertEquals(asked, asked(sync(attended = false)))
+        assertEquals("monday\ntuesday", phoneGit("show", "HEAD:diary.md"))
+        assertEquals("[\n  \"one\"\n]", phoneGit("show", "HEAD:.app/plugins.json"))
+        assertEquals("[]", files.read(".app/plugins.json"))
+        assertEquals(remoteHead, git.ok(remote, "rev-parse", "main"))
+    }
+
+    @Test
+    fun asksAboutTheFileInALostFoldersPlace() {
+        laptopAddsNotes((1..12).map { "log/$it.md" })
+        files.resolve("log/1.md").renameTo(files.resolve("moved.md"))
+        files.resolve("log").deleteRecursively()
+        files.write("log", "written since\n")
+
+        val asked = asked(sync())
+
+        assertEquals(listOf("log"), asked.map { it.path })
+        assertEquals("written since", phoneGit("cat-file", "blob", asked.single().local!!))
+    }
+
+    @Test
+    fun asksOnceAboutALostFolderANoteWasMovedOutOf() {
+        laptopAddsNotes((1..12).map { "log/$it.md" })
+        files.resolve("log/1.md").renameTo(files.resolve("moved.md"))
+        files.resolve("log").deleteRecursively()
+
+        val asked = asked(sync())
+        val result = sync(choices = asked.associateWith { Keep.REMOTE })
+
+        assertTrue("$result", result.done)
+        assertEquals((2..12).map { "$it.md" }.sorted(), files.resolve("log").list()!!.sorted())
+        assertEquals("log/1.md\n", files.read("moved.md"))
+    }
+
+    @Test
+    fun aLostFolderFoundUnderAnotherNameIsMoved() {
+        laptopAddsNotes((1..12).map { "daily/$it.md" })
+        files.resolve("daily").deleteRecursively()
+        asked(sync(attended = false))
+
+        for (n in 1..12) files.write("journal/$n.md", "daily/$n.md\n")
+
+        assertEquals(SyncResult.Synced(pulled = 0, pushed = 1), sync())
+    }
+
+    @Test
+    fun bringsALostFolderBackIntoOneSpelledInAnotherCase() {
+        if (!caseInsensitive) return
+        laptopAddsNotes((1..12).map { "daily/$it.md" })
+        files.resolve("daily").deleteRecursively()
+        files.write("Daily/new.md", "written since\n")
+
+        answering(Keep.REMOTE)
+
+        val names = git.ok(remote, "ls-tree", "-r", "--name-only", "main").lines().toSet()
+        assertEquals((1..12).map { "daily/$it.md" }.toSet() + "daily/new.md" + "notes.md", names)
+        assertEquals("daily/1.md\n", files.read("daily/1.md"))
+        assertEquals("written since\n", files.read("daily/new.md"))
+        assertEquals(SyncResult.UpToDate, sync())
+    }
+
+    @Test
+    fun stopsWhenAFolderBroughtBackIsLostAgain() {
+        laptopAddsNotes((1..12).map { "daily/$it.md" })
+        val losing = object : Git {
+            override fun run(dir: File, args: List<String>, environment: Map<String, String>, input: String): GitResult {
+                if ("add" in args) files.resolve("daily").deleteRecursively()
+                return git.run(dir, args, environment, input)
+            }
+        }
+
+        val asked = asked(sync(losing))
+
+        assertEquals(Problem.FOLDER_KEPT_CHANGING, (sync(losing, choices = asked.associateWith { Keep.REMOTE }) as SyncResult.Failed).problem)
+        assertEquals("daily/1.md", phoneGit("show", "HEAD:daily/1.md"))
+    }
+
+    @Test
     fun asksAgainAboutWhatAMergeWithoutRenamesNeeds() {
         laptop.write("inbox.md", "monday\none\ntwo\n")
         laptop.write(".app/a.json", "[\n  \"one\",\n  \"two\",\n  \"three\"\n]\n")
