@@ -1,4 +1,7 @@
 # Shared workflow: sync-common keeps every repo's copy identical to the original in the tooling checkout; edit the original only.
+# One job builds and tests everything, unless the repo splits it into jobs that run side by side, by listing the Gradle tasks
+# of each in .github/android_ci_parts.json: [{"name": "app", "tasks": ":app:testDebugUnitTest"}, ...]
+# That suits a public repo: in a private one the jobs share a single cache entry, which the first to finish saves.
 name: android-ci
 on: [push]
 permissions:
@@ -7,8 +10,30 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  build-and-test:
+  plan:
     runs-on: ubuntu-latest
+    outputs:
+      parts: ${{ steps.read.outputs.parts }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github
+
+      - id: read
+        # A part without tasks fails here, since Gradle would pass it without testing anything
+        run: |
+          parts='[{"name": "everything", "tasks": "assembleDebug assembleDebugAndroidTest lintDebug testDebugUnitTest"}]'
+          if [ -f .github/android_ci_parts.json ]; then parts=$(jq -ce 'select(all(.tasks))' .github/android_ci_parts.json); fi
+          echo "parts=$parts" >> "$GITHUB_OUTPUT"
+
+  part:
+    needs: plan
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.parts) }}
     # Maven Central answers bursts with 429, and after 3 tries Gradle disables the repository for the rest of the build.
     env:
       GRADLE_OPTS: -Dorg.gradle.internal.repository.max.tentatives=8 -Dorg.gradle.internal.repository.initial.backoff=2000
@@ -28,7 +53,7 @@ jobs:
           cache-provider: ${{ github.event.repository.private && 'basic' || 'enhanced' }}
 
       - name: Build, lint and run the unit tests
-        run: ./gradlew assembleDebug assembleDebugAndroidTest lintDebug testDebugUnitTest
+        run: ./gradlew ${{ matrix.tasks }}
 
       - name: Check the build left the tree clean
         # A file the build rewrites or creates inside the tree belongs in the commit; otherwise every local build shows a stray diff.
@@ -43,5 +68,13 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: reports
+          name: reports ${{ matrix.name }}
           path: '**/build/reports/'
+
+  # The check that a branch rule can require, whatever the parts
+  build-and-test:
+    needs: part
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.part.result }}" = success
