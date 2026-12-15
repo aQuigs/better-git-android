@@ -72,11 +72,11 @@ internal class RepoGit(val cli: Git, val repo: Repo, val identity: Identity, val
      * one, and ask about a path neither side has; the file stays where it was added instead. Without [renames], a file
      * renamed is one deleted and one added.
      */
-    fun mergeTree(base: String, ours: String, theirs: String, renames: Boolean = true) = MergeTree.parse(
+    fun mergeTree(sides: Sides, renames: Boolean = true) = MergeTree.parse(
         probe(
             "-c", "merge.directoryRenames=false", "-c", "merge.renames=$renames",
             // Git can exit as if all went well with markers of its own in a file, and says so only in these
-            "merge-tree", "--write-tree", "--messages", "-z", "--merge-base=$base", ours, theirs,
+            "merge-tree", "--write-tree", "--messages", "-z", "--merge-base=${sides.base}", sides.ours, sides.theirs,
         ),
     )
 
@@ -90,6 +90,30 @@ internal class RepoGit(val cli: Git, val repo: Repo, val identity: Identity, val
             return check("write-tree", environment = index).stdout.trim()
         } finally {
             indexFile.delete()
+        }
+    }
+
+    /** How many bytes each of [ids] holds. */
+    fun sizes(ids: Collection<String>): Map<String, Long> {
+        if (ids.isEmpty()) return emptyMap()
+        return check("cat-file", "--batch-check=%(objectname) %(objectsize)", input = ids.distinct().joinToString("") { "$it\n" })
+            .stdout.lines().filter(String::isNotEmpty).associate { it.substringBefore(' ') to it.substringAfter(' ').toLong() }
+    }
+
+    /** The contents of each of [ids], read by one git however many there are, all into memory. */
+    fun blobs(ids: Collection<String>): Map<String, ByteArray> {
+        if (ids.isEmpty()) return emptyMap()
+        val bytes = check("cat-file", "--batch", input = ids.distinct().joinToString("") { "$it\n" }).bytes
+        return buildMap {
+            var at = 0
+            while (at < bytes.size) {
+                // "<id> blob <size>", a line feed, the contents and another line feed
+                val header = (at until bytes.size).first { bytes[it] == '\n'.code.toByte() }
+                val (id, _, size) = bytes.decodeToString(at, header).split(' ')
+                val end = header + 1 + size.toInt()
+                put(id, bytes.copyOfRange(header + 1, end))
+                at = end + 1
+            }
         }
     }
 
@@ -107,6 +131,9 @@ internal class RepoGit(val cli: Git, val repo: Repo, val identity: Identity, val
 }
 
 internal class Base(val commit: String, val rewound: Boolean)
+
+/** What a merge combines: the changes from [base] to [ours] and from [base] to [theirs], each a commit or tree. */
+internal class Sides(val base: String, val ours: String, val theirs: String)
 
 /** For git that only reads, so commits as nobody. */
 internal val NOBODY = Identity("", "")

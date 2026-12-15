@@ -16,8 +16,8 @@ import kotlin.random.Random
  * Random play against the rules SafeSync exists for. Two phones and a laptop edit, add, delete and rename files, the
  * laptop by case and whole folders too.
  * The phones sync with faults injected: the app killed at a git call or part way through moving the folder, git itself
- * killed, a file saved mid-sync, a folder that cannot be written. Every line holds a unique number, so lines show what
- * a merge kept.
+ * killed, a file saved mid-sync, a folder that cannot be written. An app empties its settings, and the storage loses a
+ * folder, neither of which the user did. Every line holds a unique number, so lines show what a merge kept.
  * - After every sync, each version of a file a phone's user wrote is still in a phone's folder or some repo's history,
  *   unless that user replaced it before any sync committed it.
  * - A conflict is only ever reported on files both sides changed.
@@ -58,14 +58,15 @@ class SafeSyncSoakTest {
         private val written = mutableSetOf<String>()
         private val discarded = mutableSetOf<String>()
 
-        /** Every line a phone's user wrote, and those someone removed on purpose. */
-        private val phoneLines = mutableSetOf<String>()
+        /** Every line a phone's user wrote or the repo began with in bulk, and those someone removed on purpose. */
+        private val kept = mutableSetOf<String>()
         private val removed = mutableSetOf<String>()
 
         init {
             git.ok(root, "init", "-q", "--bare", "-b", "main", remote.path)
             git.ok(root, "clone", "-q", remote.path, laptop.path)
             laptop.resolve("notes.md").writeText(lines("laptop"))
+            for (path in BULK + SETTINGS) laptop.resolve(path).apply { parentFile.mkdirs() }.writeText(lines("bulk").also { kept += it.lines().dropLast(1) })
             git.ok(laptop, "add", "--all")
             git.ok(laptop, "commit", "-q", "-m", "first")
             git.ok(laptop, "push", "-q", "origin", "HEAD:main")
@@ -76,7 +77,8 @@ class SafeSyncSoakTest {
             try {
                 repeat(rounds) {
                     when (random.nextInt(100)) {
-                        in 0 until 40 -> userAction(phones.random(random))
+                        in 0 until 35 -> userAction(phones.random(random))
+                        in 35 until 40 -> phones.random(random).let { if (random.nextBoolean()) it.appEmptiesSettings() else it.losesAFolder() }
                         in 40 until 55 -> laptopAction()
                         else -> {
                             sync(phones.random(random), Fault.entries.random(random))
@@ -97,7 +99,7 @@ class SafeSyncSoakTest {
         private fun lines(who: String) = (1..LINES).joinToString("") { "$who ${++counter}\n" }
 
         private fun userAction(phone: Phone) {
-            val files = phone.files()
+            val files = phone.files().filter { it !in BULK && it !in phone.emptied() }
             when (random.nextInt(4)) {
                 0 -> files.randomOrNull(random)?.let { path ->
                     val current = phone.folder.resolve(path).readText().lines().dropLast(1).toMutableList()
@@ -118,8 +120,8 @@ class SafeSyncSoakTest {
                 git.ok(laptop, "reset", "-q", "--hard", "origin/main")
             }
             val files = git.ok(laptop, "ls-files", "-z").paths()
-            val path = files.randomOrNull(random) ?: return
-            when (random.nextInt(7)) {
+            val path = files.filter { it !in BULK }.randomOrNull(random) ?: return
+            when (random.nextInt(8)) {
                 0, 1 -> {
                     removed += laptop.resolve(path).readLines()
                     laptop.resolve(path).writeText(lines("laptop"))
@@ -134,11 +136,11 @@ class SafeSyncSoakTest {
                     val moved = listOf("journal", "archive").firstOrNull { name -> files.none { it.startsWith("$name/") || it == name } } ?: return
                     git.ok(laptop, "mv", folder, moved)
                 }
-                5 -> NAMES.filter { name ->
-                    // The laptop's disk may be case-insensitive too, where a name in another case would open an existing file
-                    files.map { it.lowercase() }.none { it == name || it.startsWith("$name/") || name.startsWith("$it/") }
+                5 -> NAMES.filter { name -> canAdd(name, files) }.randomOrNull(random)?.let {
+                    laptop.resolve(it).parentFile.mkdirs()
+                    git.ok(laptop, "mv", path, it)
                 }
-                    .randomOrNull(random)?.let { laptop.resolve(it).apply { parentFile.mkdirs() }.writeText(lines("laptop")) }
+                6 -> NAMES.filter { name -> canAdd(name, files) }.randomOrNull(random)?.let { laptop.resolve(it).apply { parentFile.mkdirs() }.writeText(lines("laptop")) }
                 else -> {
                     // A force push drops the remote's newest commit, which phones may have pushed
                     if (git.ok(laptop, "rev-list", "--count", "HEAD").toInt() > 1) {
@@ -159,6 +161,10 @@ class SafeSyncSoakTest {
             }
             steps += "laptop changes $path and pushes"
         }
+
+        // The laptop's disk may be case-insensitive too, where a name in another case would open an existing file
+        private fun canAdd(name: String, files: List<String>) =
+            files.map { it.lowercase() }.none { it == name || it.startsWith("$name/") || name.startsWith("$it/") }
 
         private fun sync(phone: Phone, fault: Fault) {
             val at = random.nextInt(1, CALLS)
@@ -193,6 +199,7 @@ class SafeSyncSoakTest {
                 readOnly?.setWritable(true)
             }
             steps += "phone ${phone.name} syncs with $fault at call $at: ${result ?: "killed"}"
+            assertTrue("$result", (result as? SyncResult.Failed)?.problem != Problem.MERGE)
             answer(phone, result, held, always = false)
         }
 
@@ -206,10 +213,10 @@ class SafeSyncSoakTest {
                     if (always || random.nextBoolean()) phone.resolve(result.paths)
                 }
                 is SyncResult.Choose -> {
-                    phone.checkBothSidesChanged(result.choices.map { it.path }, "HEAD")
+                    if (!result.lost) phone.checkBothSidesChanged(result.choices.map { it.path }, "HEAD")
                     if (always || random.nextBoolean()) {
                         val choices = result.choices.associateWith { Keep.entries.random(random) }
-                        phone.choosing(choices.mapKeys { it.key.path })
+                        phone.choosing(choices.mapKeys { it.key.path }, result.lost)
                         val chosen = phone.sync(choices = choices)
                         steps += "phone ${phone.name} chooses $choices: $chosen"
                         answer(phone, chosen, held, always)
@@ -250,7 +257,7 @@ class SafeSyncSoakTest {
 
         private fun checkTheRemoteHasEveryLine() {
             // Anywhere on the remote, since a rename can take a line to another file
-            val missing = phoneLines - removed - linesIn(remote, "main").values.flatten().toSet()
+            val missing = kept - removed - linesIn(remote, "main").values.flatten().toSet()
             assertTrue("Lines the remote lost: $missing", missing.isEmpty())
 
             val markers = git.ok(remote, "log", "--all", "--format=%H", "-G", "^(<<<<<<<|>>>>>>>)")
@@ -303,7 +310,7 @@ class SafeSyncSoakTest {
                 replacing(path, text.lines())
                 folder.resolve(path).apply { parentFile.mkdirs() }.writeText(text)
                 written += blobId(text)
-                phoneLines += text.lines().filter { it.startsWith("phone ") }
+                kept += text.lines().filter { it.startsWith("phone ") }
                 steps += "phone $name writes $path"
             }
 
@@ -314,6 +321,32 @@ class SafeSyncSoakTest {
                 folder.resolve(path).renameTo(folder.resolve(to).apply { parentFile.mkdirs() })
                 steps += "phone $name renames $path to $to"
             }
+
+            fun emptied() = files().filter { folder.resolve(it).readText() == EMPTIED }
+
+            fun appEmptiesSettings() {
+                val settings = files().filter { it.endsWith(".json", ignoreCase = true) && it !in emptied() }.randomOrNull(random) ?: return
+                loses(settings)
+                folder.resolve(settings).writeText(EMPTIED)
+                steps += "an app empties phone $name's $settings"
+            }
+
+            fun losesAFolder() {
+                if (!files().containsAll(BULK) || !committed().keys.containsAll(BULK)) return
+                BULK.forEach(::loses)
+                folder.resolve(BULK.first()).parentFile.deleteRecursively()
+                steps += "phone $name's storage loses a folder"
+            }
+
+            /** No one removes these lines, so they must reach the remote still, but what no sync committed at [path] is past saving. */
+            private fun loses(path: String) {
+                val text = folder.resolve(path).readText()
+                removed += text.lines() - committed()[path.lowercase()].orEmpty()
+                blobId(text).let { if (it in written && it !in objects(repo.gitDir)) discarded += it }
+            }
+
+            /** What the next sync can bring back: a held conflict leaves the branch first. */
+            private fun committed() = linesIn(repo.gitDir, if (heldConflict() == null) "HEAD" else "HEAD~1")
 
             fun delete(path: String) {
                 replacing(path, emptyList())
@@ -393,9 +426,13 @@ class SafeSyncSoakTest {
                 }
             }
 
-            /** The lines of the side each choice drops are removed on purpose. */
-            fun choosing(choices: Map<String, Keep>) {
-                val sides = mapOf(Keep.LOCAL to linesIn(repo.gitDir, "HEAD"), Keep.REMOTE to linesIn(repo.gitDir, "refs/remotes/origin/main"))
+            /** The lines of the side each choice drops are removed on purpose; for what was [lost], that is the folder's or the last commit's. */
+            fun choosing(choices: Map<String, Keep>, lost: Boolean) {
+                val sides = if (lost) {
+                    mapOf(Keep.LOCAL to files().associate { it.lowercase() to folder.resolve(it).readLines().toSet() }, Keep.REMOTE to linesIn(repo.gitDir, "HEAD"))
+                } else {
+                    mapOf(Keep.LOCAL to linesIn(repo.gitDir, "HEAD"), Keep.REMOTE to linesIn(repo.gitDir, "refs/remotes/origin/main"))
+                }
                 for ((path, keep) in choices) {
                     val name = path.lowercase()
                     fun at(files: Map<String, Set<String>>) = files.filterKeys { it == name || it.startsWith("$name/") }.values.flatten().toSet()
@@ -446,7 +483,13 @@ class SafeSyncSoakTest {
         const val CALLS = 30
         const val SETTLE_ROUNDS = 10
         const val STEPS_SHOWN = 40
+        const val SETTINGS = ".app/settings.json"
+        const val EMPTIED = "[]\n"
+
+        // Enough files for losing them all to count as much of the repo
+        val BULK = (1..12).map { "bulk/$it.md" }
+
         // "plan" is a file or a folder, whichever a device makes first
-        val NAMES = listOf("notes.md", "todo.md", "ideas.md", "log/today.md", "log/older.md", "plan", "plan/week.md", ".app/settings.json")
+        val NAMES = listOf("notes.md", "todo.md", "ideas.md", "log/today.md", "log/older.md", "plan", "plan/week.md", SETTINGS)
     }
 }

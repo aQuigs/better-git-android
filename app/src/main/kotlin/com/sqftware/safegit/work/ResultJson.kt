@@ -15,7 +15,7 @@ internal fun encode(result: SyncResult): JSONObject = when (result) {
     is SyncResult.Synced -> JSONObject().put("type", "synced").put("pulled", result.pulled).put("pushed", result.pushed)
     is SyncResult.Conflict -> JSONObject().put("type", "conflict").put("paths", JSONArray(result.paths))
     is SyncResult.ConflictAhead -> JSONObject().put("type", "conflictAhead").put("paths", JSONArray(result.paths))
-    is SyncResult.Choose -> JSONObject().put("type", "choose").put("choices", JSONArray(result.choices.map(::encode)))
+    is SyncResult.Choose -> JSONObject().put("type", "choose").put("choices", JSONArray(result.choices.map(::encode))).put("lost", result.lost)
     is SyncResult.Failed -> JSONObject().put("type", "failed").put("problem", result.problem.name).put("detail", result.detail)
     SyncResult.Cancelled -> JSONObject().put("type", "cancelled")
 }
@@ -26,7 +26,7 @@ internal fun decodeResult(json: JSONObject): SyncResult = when (val type = json.
     "synced" -> SyncResult.Synced(json.getInt("pulled"), json.getInt("pushed"))
     "conflict" -> SyncResult.Conflict(json.getJSONArray("paths").strings())
     "conflictAhead" -> SyncResult.ConflictAhead(json.getJSONArray("paths").strings())
-    "choose" -> SyncResult.Choose(json.getJSONArray("choices").objects().map(::decodeChoice))
+    "choose" -> SyncResult.Choose(json.getJSONArray("choices").objects().map(::decodeChoice), json.optBoolean("lost"))
     "failed" -> SyncResult.Failed(Problem.valueOf(json.getString("problem")), json.getString("detail"))
     "cancelled" -> SyncResult.Cancelled
     else -> throw IllegalArgumentException("Unknown sync result $type")

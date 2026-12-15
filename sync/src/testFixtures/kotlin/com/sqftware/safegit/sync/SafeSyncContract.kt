@@ -1,6 +1,7 @@
 package com.sqftware.safegit.sync
 
 import com.sqftware.safegit.git.Git
+import com.sqftware.safegit.git.GitResult
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -410,6 +411,315 @@ abstract class SafeSyncContract(tempParent: File? = null, workTreeParent: File? 
                 assertFalse(name, folder.resolve("old-$name").exists())
             }
         }
+    }
+
+    @Test
+    fun asksBeforePushingSettingsAnAppEmptied() {
+        val settings = "[\n  \"one\",\n  \"two\"\n]"
+        laptop.write(".app/plugins.json", settings)
+        laptop.commitAndPush("settings")
+        sync()
+        val remoteHead = git.ok(remote, "rev-parse", "main")
+        files.write(".app/plugins.json", "[]")
+
+        val asked = asked(sync(attended = false))
+        assertEquals(listOf(".app/plugins.json"), asked.map { it.path })
+        assertEquals(asked, asked(sync()))
+        assertEquals(remoteHead, git.ok(remote, "rev-parse", "main"))
+        assertEquals("[]", files.read(".app/plugins.json"))
+
+        assertEquals(SyncResult.UpToDate, sync(choices = asked.associateWith { Keep.REMOTE }))
+        assertEquals(settings, files.read(".app/plugins.json"))
+        assertEquals(remoteHead, git.ok(remote, "rev-parse", "main"))
+        assertEquals(SyncResult.UpToDate, sync())
+    }
+
+    @Test
+    fun pushesSettingsAnAppEmptiedOnceTheUserKeepsThem() {
+        laptop.write(".app/plugins.json", "[\n  \"one\"\n]")
+        laptop.commitAndPush("settings")
+        sync()
+        files.write(".app/plugins.json", "{}\n")
+        laptop.write("later.md", "pushed meanwhile\n")
+        laptop.commitAndPush("later")
+
+        assertEquals(SyncResult.Synced(pulled = 1, pushed = 1), sync(choices = asked(sync()).associateWith { Keep.LOCAL }))
+
+        laptopPull()
+        assertEquals("{}\n", laptop.read(".app/plugins.json"))
+        assertEquals(SyncResult.UpToDate, sync())
+    }
+
+    @Test
+    fun asksBeforeEmptyingSettingsTheRemoteMoved() {
+        val settings = "[\n  \"one\",\n  \"two\",\n  \"three\"\n]\n"
+        laptop.write(".app/plugins.json", settings)
+        laptop.commitAndPush("settings")
+        sync()
+        files.write(".app/plugins.json", "[]")
+        laptop.resolve(".app").renameTo(laptop.resolve(".apps"))
+        laptop.commitAndPush("move")
+
+        assertTrue(answering(Keep.REMOTE).isNotEmpty())
+        laptopPull()
+        for (folder in listOf(files, laptop)) assertEquals(settings, folder.read(".apps/plugins.json"))
+    }
+
+    @Test
+    fun asksBeforeDeletingMuchOfTheRepo() {
+        val daily = (1..12).map { "daily/week/$it.md" }
+        laptopAddsNotes(daily + (1..12).map { "other/$it.md" })
+        files.resolve("daily").deleteRecursively()
+        files.write("new.md", "still syncs\n")
+        val remoteHead = git.ok(remote, "rev-parse", "main")
+
+        val asked = asked(sync())
+        assertEquals(listOf("daily"), asked.map { it.path })
+        assertEquals(remoteHead, git.ok(remote, "rev-parse", "main"))
+
+        assertEquals(SyncResult.Synced(pulled = 0, pushed = 1), sync(choices = asked.associateWith { Keep.REMOTE }))
+        laptopPull()
+        for (folder in listOf(files, laptop)) {
+            for (path in daily) assertEquals("$path\n", folder.read(path))
+            assertEquals("still syncs\n", folder.read("new.md"))
+        }
+    }
+
+    @Test
+    fun deletesMuchOfTheRepoOnceTheUserKeepsThat() {
+        laptopAddsNotes((1..12).map { "daily/$it.md" })
+        files.resolve("daily").deleteRecursively()
+
+        assertEquals(SyncResult.Synced(pulled = 0, pushed = 1), sync(choices = asked(sync()).associateWith { Keep.LOCAL }))
+
+        laptopPull()
+        assertFalse(laptop.resolve("daily").exists())
+        assertEquals(SyncResult.UpToDate, sync())
+    }
+
+    @Test
+    fun restoringALostFolderKeepsWhatWasAddedToIt() {
+        val daily = (1..12).map { "daily/$it.md" }
+        laptopAddsNotes(daily)
+        files.resolve("daily").deleteRecursively()
+        files.write("daily/new.md", "written since\n")
+
+        val asked = asked(sync())
+        assertEquals(daily.sorted(), asked.map { it.path })
+
+        assertEquals(SyncResult.Synced(pulled = 0, pushed = 1), sync(choices = asked.associateWith { Keep.REMOTE }))
+        assertEquals("written since\n", files.read("daily/new.md"))
+        for (path in daily) assertEquals("$path\n", files.read(path))
+    }
+
+    @Test
+    fun keepsAskingAboutALossUntilItIsSettled() {
+        laptopAddsNotes((1..12).map { "daily/$it.md" })
+        files.resolve("daily").deleteRecursively()
+        asked(sync(attended = false))
+
+        // Some come back on their own, or a restore was killed part way
+        for (n in 1..5) files.write("daily/$n.md", "daily/$n.md\n")
+        assertEquals((6..12).map { "daily/$it.md" }.sorted(), asked(sync()).map { it.path })
+
+        answering(Keep.LOCAL)
+        files.resolve("daily/1.md").delete()
+        assertEquals(SyncResult.Synced(pulled = 0, pushed = 1), sync())
+    }
+
+    @Test
+    fun bringingAFolderBackSavesTheFileInItsPlace() {
+        laptopAddsNotes((1..12).map { "plan/$it.md" })
+        files.resolve("plan").deleteRecursively()
+        files.write("plan", "written since\n")
+
+        assertEquals(listOf("plan"), answering(Keep.REMOTE).map { it.path })
+
+        for (n in 1..12) assertEquals("plan/$n.md\n", files.read("plan/$n.md"))
+        val backup = phoneGit("for-each-ref", "--format=%(refname)", "refs/safegit/backup/").lines().last()
+        assertEquals("written since", phoneGit("show", "$backup:plan"))
+    }
+
+    @Test
+    fun asksAgainAboutWhatAMergeWithoutRenamesNeeds() {
+        laptop.write("inbox.md", "monday\none\ntwo\n")
+        laptop.write(".app/a.json", "[\n  \"one\",\n  \"two\",\n  \"three\"\n]\n")
+        laptop.commitAndPush("monday")
+        sync()
+        for (folder in listOf(files, laptop)) folder.resolve("inbox.md").renameTo(folder.resolve("archive/monday.md").apply { parentFile.mkdirs() })
+        files.write("inbox.md", "tuesday\n")
+        files.resolve(".app/a.json").delete()
+        files.write(".app/b.json", "[\n  \"one\",\n  \"two\",\n  \"phone\"\n]\n")
+        laptop.write(".app/a.json", "[\n  \"one\",\n  \"two\",\n  \"laptop\"\n]\n")
+        laptop.commitAndPush("move")
+
+        answering(Keep.LOCAL)
+
+        laptopPull()
+        for (folder in listOf(files, laptop)) {
+            assertEquals("tuesday\n", folder.read("inbox.md"))
+            assertEquals("monday\none\ntwo\n", folder.read("archive/monday.md"))
+            assertTrue("phone" in folder.read(".app/b.json"))
+        }
+    }
+
+    @Test
+    fun takingALossBackKeepsWorkNeverPushed() {
+        laptopAddsNotes((1..12).map { "daily/$it.md" })
+        files.write("daily/1.md", "edited offline\n")
+        files.write("daily/new.md", "written offline\n")
+        val offline = git.onFirst({ "fetch" in it.args }) { GitResult(128, "", "Could not resolve host") }
+        assertEquals(Problem.FETCH, (sync(offline) as SyncResult.Failed).problem)
+        files.resolve("daily").deleteRecursively()
+        laptop.write("daily/2.md", "edited on the laptop\n")
+        laptop.commitAndPush("edit")
+
+        answering(Keep.REMOTE)
+
+        laptopPull()
+        for (folder in listOf(files, laptop)) {
+            assertEquals("edited offline\n", folder.read("daily/1.md"))
+            assertEquals("written offline\n", folder.read("daily/new.md"))
+            assertEquals("edited on the laptop\n", folder.read("daily/2.md"))
+            assertEquals("daily/3.md\n", folder.read("daily/3.md"))
+        }
+        assertEquals(SyncResult.UpToDate, sync())
+    }
+
+    @Test
+    fun takingBackEmptiedSettingsKeepsAnEditNeverPushed() {
+        laptop.write(".app/settings.json", "{ \"theme\": \"light\" }\n")
+        laptop.commitAndPush("settings")
+        sync()
+        files.write(".app/settings.json", "{ \"theme\": \"dark\" }\n")
+        sync(git.onFirst({ "fetch" in it.args }) { GitResult(128, "", "Could not resolve host") })
+        files.write(".app/settings.json", "{}")
+
+        assertEquals(1, answering(Keep.REMOTE).size)
+
+        laptopPull()
+        for (folder in listOf(files, laptop)) assertEquals("{ \"theme\": \"dark\" }\n", folder.read(".app/settings.json"))
+    }
+
+    @Test
+    fun aNoteBothMovedIsNotLostToANewOneUnderItsOldName() {
+        for ((starter, photos) in listOf("laptop" to 0, "phone" to 0, "laptop" to 3, "phone" to 3)) {
+            val name = "$starter$photos"
+            laptop.write("$name.md", "monday\none\ntwo\n")
+            laptop.commitAndPush("monday")
+            sync()
+            for (folder in listOf(files, laptop)) folder.resolve("$name.md").renameTo(folder.resolve("archive/$name.md").apply { parentFile.mkdirs() })
+            (if (starter == "phone") files else laptop).write("$name.md", "tuesday\n")
+            // Enough to not be read, though none of it is lines
+            for (n in 1..photos) laptop.resolve("$name$n.png").writeBytes(ByteArray(3_000_000) { (it * n % 251).toByte() })
+            laptop.commitAndPush("move")
+
+            answering(if (starter == "phone") Keep.LOCAL else Keep.REMOTE)
+
+            laptopPull()
+            for (folder in listOf(files, laptop)) {
+                assertEquals(name, "tuesday\n", folder.read("$name.md"))
+                assertEquals(name, "monday\none\ntwo\n", folder.read("archive/$name.md"))
+            }
+        }
+    }
+
+    @Test
+    fun startsFromAFullFolderWithoutAGitForEachFile() {
+        val notes = (1..300).map { "daily/$it.md" }
+        for (path in notes) laptop.write(path, "$path\n")
+        laptop.commitAndPush("notes")
+        val repo = (RepoSetup(git, PHONE).connect(remote.path, temp.root.resolve("full.git"), workTrees.newFolder("full")) as RepoSetup.Result.Connected).repo
+        for (path in notes) repo.workTree.write(path, "$path\n")
+        var calls = 0
+        val counting = object : Git {
+            override fun run(dir: File, args: List<String>, environment: Map<String, String>, input: String) =
+                git.run(dir, args, environment, input).also { calls++ }
+        }
+
+        assertTrue(sync(counting, repo).done)
+
+        assertTrue("$calls", calls < 100)
+    }
+
+    @Test
+    fun marksAConflictWhateverTheDeviceIsCalled() {
+        files.write("notes.md", "phone\ntwo\nthree\n")
+        laptop.write("notes.md", "laptop\ntwo\nthree\n")
+        laptop.commitAndPush("edit")
+
+        assertEquals(SyncResult.Conflict(listOf("notes.md")), sync(device = "红米 K70é"))
+
+        assertTrue(files.read("notes.md").startsWith("<<<<<<< 红米 K70é\nphone\n"))
+    }
+
+    @Test
+    fun asksBeforeEmptyingMuchOfTheRepo() {
+        val notes = (1..12).map { "daily/$it.md" }
+        laptopAddsNotes(notes)
+        for (path in notes) files.write(path, "")
+
+        assertEquals(notes.sorted(), asked(sync()).map { it.path })
+    }
+
+    @Test
+    fun asksNothingAboutAFewFilesDeletedOrEmptiedNorAMovedFolder() {
+        laptopAddsNotes((1..12).map { "daily/$it.md" } + (1..12).map { "other/$it.md" })
+        for (n in 1..5) files.resolve("other/$n.md").delete()
+        files.write("other/6.md", "")
+        files.resolve("daily").renameTo(files.resolve("journal"))
+
+        assertEquals(SyncResult.Synced(pulled = 0, pushed = 1), sync())
+
+        laptopPull()
+        assertFalse(laptop.resolve("daily").exists())
+        assertEquals("", laptop.read("other/6.md"))
+    }
+
+    @Test
+    fun stopsAtAMergeThatWentWrong() {
+        laptop.write("plan.md", "untouched\n")
+        laptop.commitAndPush("plan")
+        sync()
+        files.write("notes.md", "ONE\ntwo\nthree\n")
+        laptop.write("notes.md", "one\ntwo\nTHREE\n")
+        laptop.commitAndPush("laptop's edit")
+        val remoteHead = git.ok(remote, "rev-parse", "main")
+
+        // The right merge is "ONE two THREE", and leaves plan.md alone
+        val wrong = listOf(
+            "notes.md" to "<<<<<<<< ours\nONE\ntwo\nTHREE\n>>>>>>>> theirs\n",
+            "notes.md" to "one\ntwo\nTHREE\n",
+            "notes.md" to "ONE\ntwo\nthree\n",
+            "notes.md" to "ONE\nTHREE\n",
+            "notes.md" to null,
+            "plan.md" to "",
+            "plan.md" to null,
+        )
+        for ((path, text) in wrong) {
+            // Twice, as a merge that fails the check is made once more without renames
+            val merged = { GitResult(0, "${mergedWith(path, text)}\u0000\u0000", "") }
+            val merging = git.onFirst({ "merge.renames=true" in it.args }, merged).onFirst({ "merge.renames=false" in it.args }, merged)
+
+            assertEquals("$path as $text", SyncResult.Failed(Problem.MERGE, if (path == "plan.md") "notes.md\nplan.md" else path), sync(merging))
+            assertEquals("ONE\ntwo\nthree\n", files.read("notes.md"))
+            assertEquals("untouched\n", files.read("plan.md"))
+            assertEquals(remoteHead, git.ok(remote, "rev-parse", "main"))
+        }
+
+        assertEquals(SyncResult.Synced(pulled = 1, pushed = 1), sync())
+        assertEquals("ONE\ntwo\nTHREE\n", files.read("notes.md"))
+    }
+
+    /** The remote's tree with [text] at [path], or nothing there. */
+    private fun mergedWith(path: String, text: String?): String {
+        val phoneGit = RepoGit(git, phone, PHONE)
+        val entry = if (text == null) {
+            indexEntry(Change.ABSENT, phoneGit.emptyBlob, path)
+        } else {
+            indexEntry(Change.FILE, phoneGit.check("hash-object", "-w", "--stdin", input = text).stdout.trim(), path)
+        }
+        return phoneGit.editTree("@{upstream}", entry)
     }
 
     @Test
@@ -1762,6 +2072,7 @@ abstract class SafeSyncContract(tempParent: File? = null, workTreeParent: File? 
     private fun sync(
         git: Git = this.git,
         repo: Repo = phone,
+        device: String = "Pixel",
         choices: Map<Choice, Keep> = emptyMap(),
         attended: Boolean = true,
         step: (Step) -> Unit = {},
@@ -1769,7 +2080,7 @@ abstract class SafeSyncContract(tempParent: File? = null, workTreeParent: File? 
         cancellation: Cancellation = Cancellation(),
         message: CommitMessage = CommitTemplate.DEFAULT,
         transferred: (Transfer) -> Unit = {},
-    ) = SafeSync(git, PHONE, device = "Pixel", now = { now }, message)
+    ) = SafeSync(git, PHONE, device, now = { now }, message)
         .sync(repo, choices = choices, attended = attended, cancellation = cancellation, transferred = transferred, step = step)
 
     private fun transferOf(sync: ((Transfer) -> Unit) -> SyncResult): Transfer {
@@ -1806,6 +2117,25 @@ abstract class SafeSyncContract(tempParent: File? = null, workTreeParent: File? 
         laptop.resolve("photo.png").writeBytes(byteArrayOf(0, 1, 3))
         laptop.commitAndPush("laptop photo")
         files.resolve("photo.png").writeBytes(byteArrayOf(0, 1, 4))
+    }
+
+    /** Syncs until done, answering what each sync asks, and only that, with [keep], as the app does. Gives the questions. */
+    private fun answering(keep: Keep): Set<Choice> {
+        val asked = mutableSetOf<Choice>()
+        var result = sync()
+        while (result is SyncResult.Choose) {
+            assertTrue("asked again: $result", asked.addAll(result.choices))
+            result = sync(choices = result.choices.associateWith { keep })
+        }
+        assertTrue("$result", result.done)
+        return asked
+    }
+
+    /** The laptop adds a note at each of [paths], holding its own path, and the phone pulls them. */
+    private fun laptopAddsNotes(paths: List<String>) {
+        for (path in paths) laptop.write(path, "$path\n")
+        laptop.commitAndPush("notes")
+        sync()
     }
 
     private fun clone(name: String, from: File = remote) = temp.root.resolve(name).also {

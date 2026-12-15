@@ -239,6 +239,18 @@ sleep 2
 await "Synced"
 [ "$(adb shell cat $FOLDER/.app/settings.json)" == "$(theme sepia)" ] || fail "the laptop's settings did not reach the phone"
 
+echo "== An app empties its settings"
+phone_writes .app/settings.json '{}'
+tap "Sync"
+await "These files were deleted or emptied. Bring them back?" 30
+shot wipe
+[ "$(git --git-dir=$WORK/remote.git show main:.app/settings.json)" == "$(theme sepia)" ] || fail "the emptied settings were pushed"
+tap "Bring back"
+tap "Sync with these choices"
+sleep 2
+await "Up to date"
+[ "$(adb shell cat $FOLDER/.app/settings.json)" == "$(theme sepia)" ] || fail "the settings did not come back"
+
 echo "== The server is out of reach"
 adb reverse --remove tcp:$PORT
 tap "Sync"
@@ -290,6 +302,24 @@ backdate draft.md
 run_jobs
 on_phone more.md
 pushed draft.md
+
+echo "== No automatic sync without all-files access"
+auto_off
+adb logcat -c
+phone_writes unseen.md 'written by another app\n'
+auto_on
+worker_done
+backdate unseen.md
+adb shell appops set --uid $APP MANAGE_EXTERNAL_STORAGE default
+run_jobs
+worker_done
+adb shell appops set --uid $APP MANAGE_EXTERNAL_STORAGE allow
+adb shell am start -n $APP/.MainActivity >/dev/null
+await "SafeGit had no access to the folder."
+shot no-access
+tap "Sync"
+pushed unseen.md
+await "Synced"
 
 echo "== An automatic sync leaves a conflict for the user"
 auto_off

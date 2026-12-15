@@ -59,4 +59,4 @@ internal fun caseClashes(paths: Collection<String>): List<List<String>> {
 }
 
 /** The folders [path] sits in, outermost first: "a/b/c.md" gives "a" and "a/b". */
-private fun foldersOf(path: String) = path.split("/").dropLast(1).runningReduce { a, b -> "$a/$b" }
+internal fun foldersOf(path: String) = path.split("/").dropLast(1).runningReduce { a, b -> "$a/$b" }

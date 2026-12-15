@@ -94,7 +94,13 @@
     <string name="state_cancelled">Sync stopped before it finished. Nothing was lost, and the next sync picks up where this one left off.</string>
     <string name="state_conflict">Conflicts to resolve, then sync</string>
     <string name="state_conflict_ahead">Both sides changed the same lines of these files. An automatic sync leaves them as they are. Sync to put both versions in each file, then edit it to keep what you want.</string>
-    <string name="state_choose">These changes can\'t be combined in one file. Choose which version to keep; nothing has changed yet.</string>
+    <string name="state_choose">Choose which version to keep. Nothing has changed yet.</string>
+    <string name="state_lost">These files were deleted or emptied. Bring them back?</string>
+    <string name="lost_now">Now</string>
+    <string name="lost_before">Before</string>
+    <string name="lost_leave">Leave as is</string>
+    <string name="lost_bring_back">Bring back</string>
+    <string name="choice_all">All files</string>
     <string name="side_file">has it</string>
     <string name="side_none">deleted it</string>
     <string name="choice_both">Changed on this phone and on the remote</string>
@@ -159,7 +165,7 @@
     <string name="notice_channel">Syncs that need you</string>
     <string name="notice_conflict">Some files hold both versions between markers. Edit them to keep what you want, then sync.</string>
     <string name="notice_conflict_ahead">This phone and the remote changed the same lines. Open SafeGit and sync to see both versions.</string>
-    <string name="notice_choose">Some changes can\'t be combined. Open SafeGit to choose which version to keep.</string>
+    <string name="notice_choose">Some files need a choice. Open SafeGit to make it.</string>
     <string name="notice_sign_in">The remote refused the sign-in. Open SafeGit to sign in again.</string>
     <string name="notice_failing">Automatic syncs have failed for a day. Open SafeGit to see why.</string>
 
@@ -173,8 +179,10 @@
     <string name="problem_folder_kept_changing">Files kept changing during the sync. Try again.</string>
     <string name="problem_folder_blocked">These files are in the way, and SafeGit won\'t overwrite them:</string>
     <string name="problem_folder_write">Couldn\'t write the folder; it was left as it was.</string>
+    <string name="problem_folder_access">SafeGit had no access to the folder.</string>
     <string name="problem_folder_repo">The folder has a git repo of its own that SafeGit can\'t start from.</string>
     <string name="problem_submodule">The rest synced, but SafeGit left these submodules as they were:</string>
+    <string name="problem_merge">Stopped: SafeGit merged these files wrong. Nothing has changed.</string>
     <string name="problem_git">Git stopped unexpectedly.</string>
 
     <string name="account_unavailable">This build can\'t sign in to GitHub, so it syncs public repos only.</string>

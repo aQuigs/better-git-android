@@ -15,6 +15,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.sqftware.safegit.repos.AutoSync
@@ -229,6 +230,20 @@ class ReposScreenTest {
         compose.onNodeWithText("Sync with these choices").performClick()
 
         assertEquals(listOf(mapOf(photo to Keep.LOCAL, deleted to Keep.REMOTE)), synced)
+    }
+
+    @Test
+    fun picksTheSameSideOfEveryFileAtOnce() {
+        val choices = listOf("daily", "ideas.md", "plan.md").map { Choice(it, local = null, remote = "b2") }
+        val synced = mutableListOf<Map<Choice, Keep>>()
+        val asked = SyncState.Finished(SyncResult.Choose(choices, lost = true))
+        compose.setContent { ReposScreen(listOf(RepoRow(vault, asked)), onSync = { _, picks -> synced += picks }, onAdd = {}) }
+
+        compose.onNodeWithText("These files were deleted or emptied. Bring them back?").assertExists()
+        compose.onAllNodesWithText("Bring back")[0].performClick()
+        compose.onNodeWithText("Sync with these choices").performScrollTo().performClick()
+
+        assertEquals(listOf(choices.associateWith { Keep.REMOTE }), synced)
     }
 
     @Test

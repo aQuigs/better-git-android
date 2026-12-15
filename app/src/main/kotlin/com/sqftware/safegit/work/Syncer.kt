@@ -247,7 +247,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             val started = System.currentTimeMillis()
             val steps = mutableListOf<Pair<Step, Long>>()
             var transfer = Transfer()
-            val result = try {
+            val result = if (!services.access.granted()) SyncResult.Failed(Problem.FOLDER_ACCESS) else try {
                 if (automatic && AutoRuns.putOff(RecentEdits(services.git).latest(repo), started)) return null
                 // The user's choices wait for the sync they start; an automatic one leaves conflicts to it too
                 if (!automatic) choices = services.records.takeChoices(saved.id)
