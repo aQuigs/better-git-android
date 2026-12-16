@@ -318,7 +318,7 @@ internal class SubmoduleSync(
     private fun SyncResult.within(path: String) = when (this) {
         is SyncResult.Conflict -> SyncResult.Conflict(paths.map { "$path/$it" })
         is SyncResult.ConflictAhead -> SyncResult.ConflictAhead(paths.map { "$path/$it" })
-        is SyncResult.Choose -> SyncResult.Choose(choices.map { it.copy(path = "$path/${it.path}") })
+        is SyncResult.Choose -> copy(choices = choices.map { it.copy(path = "$path/${it.path}") })
         else -> this
     }
 

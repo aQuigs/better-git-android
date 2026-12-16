@@ -42,8 +42,6 @@ import com.sqftware.safegit.repos.AutoSync
 import com.sqftware.safegit.repos.Connector
 import com.sqftware.safegit.repos.RemoteBranches
 import com.sqftware.safegit.repos.SavedRepo
-import com.sqftware.safegit.storage.AllFilesAccess
-import com.sqftware.safegit.storage.StorageAccess
 import com.sqftware.safegit.storage.folderOf
 import com.sqftware.safegit.sync.FileVersions
 import com.sqftware.safegit.sync.RepoFiles
@@ -65,7 +63,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
-    private val access: StorageAccess by lazy { AllFilesAccess(this) }
     private var granted by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -76,7 +73,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme(colorScheme = colors()) {
                 if (!granted) {
-                    AccessScreen(onGrant = access::request)
+                    AccessScreen(onGrant = services.access::request)
                 } else {
                     App(services)
                 }
@@ -99,7 +96,7 @@ class MainActivity : ComponentActivity() {
     // The user grants all-files access in Settings and comes back here
     override fun onResume() {
         super.onResume()
-        granted = access.granted()
+        granted = Services.of(this).access.granted()
     }
 }
 

@@ -44,6 +44,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -216,6 +217,12 @@ private fun PendingFiles(pending: FileChanges) {
 
 private const val EXAMPLE_FILES = 3
 
+/** Up to this many choices, picking each is no more work than picking for all. */
+private const val FEW_CHOICES = 2
+
+/** Beyond this many, the rest are only counted and picked for all at once. */
+private const val MAX_CHOICES = 50
+
 /**
  * What the repo offers beyond syncing, kept off the card: its history, its files' versions, and its seldom changed
  * settings, for now its commit message template, edited with an example of what it writes on [device].
@@ -329,7 +336,7 @@ private fun Outcome(
             TextButton(onClick = { onResolve(path) }) { Text(stringResource(R.string.resolve_open)) }
         }
         is SyncResult.ConflictAhead -> Paths(stringResource(R.string.state_conflict_ahead), result.paths)
-        is SyncResult.Choose -> Choices(result.choices, kept, onSync, preview)
+        is SyncResult.Choose -> Choices(result.choices, result.lost, kept, onSync, preview)
         is SyncResult.Failed -> {
             Failure(result.problem, result.detail)
             if (result.problem == Problem.SIGN_IN && canSignIn) OutlinedButton(onClick = onSignIn) { Text(stringResource(R.string.sign_in_again)) }
@@ -344,26 +351,53 @@ private fun Paths(explanation: String, paths: List<String>, action: @Composable 
     PathList(paths, action = action)
 }
 
-/** Asks for a [Keep] for each choice, showing what each side holds, and syncs with them once every one has one. */
+/**
+ * Asks for a [Keep] for each choice, showing what each side holds, and syncs with them once every one has one. For files
+ * [lost], that is whether to bring each back.
+ */
 @Composable
-private fun Choices(choices: List<Choice>, kept: MutableMap<Choice, Keep>, onSync: (Map<Choice, Keep>) -> Unit, preview: (Choice) -> ChoicePreview?) {
-    Text(stringResource(R.string.state_choose))
-    for (choice in choices) {
+private fun Choices(
+    choices: List<Choice>,
+    lost: Boolean,
+    kept: MutableMap<Choice, Keep>,
+    onSync: (Map<Choice, Keep>) -> Unit,
+    preview: (Choice) -> ChoicePreview?,
+) {
+    Text(stringResource(if (lost) R.string.state_lost else R.string.state_choose))
+    if (choices.size > FEW_CHOICES) {
+        Text(stringResource(R.string.choice_all), style = MaterialTheme.typography.titleSmall)
+        KeepChips(Keep.entries.singleOrNull { keep -> choices.all { kept[it] == keep } }, lost) { keep -> kept += choices.associateWith { keep } }
+    }
+    for (choice in choices.take(MAX_CHOICES)) {
         // Keyed, so another choice's preview never shows over this one's chips while this one's loads
         key(choice) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(choice.path, fontFamily = FontFamily.Monospace)
                 val shown by produceState<ChoicePreview?>(null) { value = withContext(previewing) { preview(choice) } }
-                shown?.let { ChoicePreviewView(it) } ?: Text(sides(choice), style = MaterialTheme.typography.bodySmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    FilterChip(kept[choice] == Keep.LOCAL, onClick = { kept[choice] = Keep.LOCAL }, label = { Text(stringResource(R.string.keep_local)) })
-                    FilterChip(kept[choice] == Keep.REMOTE, onClick = { kept[choice] = Keep.REMOTE }, label = { Text(stringResource(R.string.keep_remote)) })
+                val loaded = shown
+                when {
+                    loaded == null -> if (!lost) Text(sides(choice), style = MaterialTheme.typography.bodySmall)
+                    lost -> ChoicePreviewView(loaded, stringResource(R.string.lost_now), stringResource(R.string.lost_before))
+                    else -> ChoicePreviewView(loaded)
                 }
+                KeepChips(kept[choice], lost) { kept[choice] = it }
             }
         }
     }
+    val more = choices.size - MAX_CHOICES
+    if (more > 0) Text(pluralStringResource(R.plurals.pending_more, more, more), style = MaterialTheme.typography.bodySmall)
     // Picks for choices an earlier sync asked are left out, as each counts only against what it was made for
     Button(onClick = { onSync(kept.filterKeys { it in choices }) }, enabled = choices.all { it in kept }) { Text(stringResource(R.string.sync_with_choices)) }
+}
+
+@Composable
+private fun KeepChips(kept: Keep?, lost: Boolean, onPick: (Keep) -> Unit) {
+    val local = stringResource(if (lost) R.string.lost_leave else R.string.keep_local)
+    val remote = stringResource(if (lost) R.string.lost_bring_back else R.string.keep_remote)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        FilterChip(kept == Keep.LOCAL, onClick = { onPick(Keep.LOCAL) }, label = { Text(local) })
+        FilterChip(kept == Keep.REMOTE, onClick = { onPick(Keep.REMOTE) }, label = { Text(remote) })
+    }
 }
 
 @Composable

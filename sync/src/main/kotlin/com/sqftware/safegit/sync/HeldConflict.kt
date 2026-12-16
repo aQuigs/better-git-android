@@ -11,14 +11,9 @@ import java.io.File
 internal class HeldConflict(private val git: RepoGit, private val markers: Markers) {
     /**
      * Whether the file at [path] can hold markers until the user resolves them. The record keeps one path per line. One
-     * an app reads rather than the user, hidden or JSON, cannot: an app that fails to parse its settings may write empty
-     * ones over them, and markers gone that way would pass for the user's resolution and be pushed.
+     * an app reads cannot: markers the app wrote over would pass for the user's resolution and be pushed.
      */
-    fun canMark(path: String): Boolean {
-        // With the folder's own path, as a submodule can sit in a hidden folder
-        val file = git.repo.workTree.resolve(path)
-        return "/." !in file.invariantSeparatorsPath && file.extension.lowercase() !in JSON && '\n' !in path && '\r' !in path
-    }
+    fun canMark(path: String) = !git.repo.isAppFile(path) && '\n' !in path && '\r' !in path
 
     /** Records a commit of [tree] on [parent] whose [paths] hold markers, and returns it. */
     fun record(tree: String, parent: String, paths: List<String>): String {
@@ -63,8 +58,6 @@ internal class HeldConflict(private val git: RepoGit, private val markers: Marke
         const val REF = "refs/safegit/conflict"
         private const val SUBJECT = "Conflict markers, never pushed"
 
-        private val JSON = setOf("json", "canvas")
-
         /** Whether the branch, at [head], is held at a conflict, whose commit holds edits this device never pushed. */
         fun isHeld(git: RepoGit, head: String?) = head != null && git.resolve(REF) == head
     }
@@ -77,6 +70,9 @@ internal class HeldConflict(private val git: RepoGit, private val markers: Marke
 internal class Markers(device: String) {
     val local = "<<<<<<< $device"
     val remote = ">>>>>>> remote"
+
+    /** Every line a marked file gains. */
+    val lines = setOf(local, "=======", remote)
 
     /** Matches either marker line, as an extended regex for `git diff -G`. */
     val pattern = "^(${escape(local)}|${escape(remote)})[[:space:]]*$"

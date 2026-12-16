@@ -25,6 +25,7 @@ class SyncRecordsTest {
             SyncResult.Conflict(listOf("a.md", "b c.md")),
             SyncResult.ConflictAhead(listOf("a.md")),
             SyncResult.Choose(listOf(Choice("photo.png", "a1", null))),
+            SyncResult.Choose(listOf(Choice("daily", local = null, remote = "b2")), lost = true),
             SyncResult.Failed(Problem.FETCH, "no network"),
             SyncResult.Cancelled,
         )

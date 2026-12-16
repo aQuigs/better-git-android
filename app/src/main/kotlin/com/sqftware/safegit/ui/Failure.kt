@@ -25,7 +25,9 @@ private fun problemText(problem: Problem) = when (problem) {
     Problem.FOLDER_KEPT_CHANGING -> R.string.problem_folder_kept_changing
     Problem.FOLDER_BLOCKED -> R.string.problem_folder_blocked
     Problem.FOLDER_WRITE -> R.string.problem_folder_write
+    Problem.FOLDER_ACCESS -> R.string.problem_folder_access
     Problem.FOLDER_REPO -> R.string.problem_folder_repo
     Problem.SUBMODULE -> R.string.problem_submodule
+    Problem.MERGE -> R.string.problem_merge
     Problem.GIT -> R.string.problem_git
 }

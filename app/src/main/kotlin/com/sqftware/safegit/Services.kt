@@ -18,6 +18,8 @@ import com.sqftware.safegit.repos.GitHubRepoDirectory
 import com.sqftware.safegit.repos.RemoteBranches
 import com.sqftware.safegit.repos.RepoStore
 import com.sqftware.safegit.repos.SavedRepo
+import com.sqftware.safegit.storage.AllFilesAccess
+import com.sqftware.safegit.storage.StorageAccess
 import com.sqftware.safegit.sync.Choice
 import com.sqftware.safegit.sync.ChoicePreview
 import com.sqftware.safegit.sync.ChoicePreviews
@@ -48,6 +50,8 @@ import kotlinx.coroutines.launch
 
 /** What the app's parts share, built once per process. */
 class Services private constructor(context: Context) {
+    val access: StorageAccess = AllFilesAccess(context)
+
     // Kept out of backups: a git dir can be large, and the remote has it all
     private val gitDirs = context.noBackupFilesDir.resolve("repos")
 
