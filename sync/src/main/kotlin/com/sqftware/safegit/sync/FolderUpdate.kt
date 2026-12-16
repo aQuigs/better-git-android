@@ -268,6 +268,8 @@ internal class FolderUpdate(private val git: RepoGit) {
                     if (Files.isDirectory(target, NOFOLLOW_LINKS)) {
                         if (target.toFile().walk().any { !it.isDirectory } || !target.toFile().deleteRecursively()) return false
                     }
+                    // A file made since where one of its folders was is the user's, as an edit to it would be
+                    if (generateSequence(folder) { it.parentFile }.takeWhile { it != workTree }.any { it.isFile }) return false
                     Files.createDirectories(target.parent)
                     Files.move(temp.toPath(), target, REPLACE_EXISTING, ATOMIC_MOVE)
                     listing(folder) += target.fileName.toString()

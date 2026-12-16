@@ -341,6 +341,25 @@ abstract class SafeSyncContract(tempParent: File? = null, workTreeParent: File? 
     }
 
     @Test
+    fun aFileMadeWhereAKilledUpdatesFolderWasStays() {
+        laptop.write("plan/week.md", "week\n")
+        laptop.commitAndPush("plan")
+        sync()
+        laptop.resolve("plan").deleteRecursively()
+        laptop.write("list.md", "laptop list\n")
+        laptop.commitAndPush("list instead of the plan")
+        assertThrows(Killed::class.java) { sync(git.dyingAtTheLastStep()) }
+        files.write("plan", "phone plan\n")
+        // A file the update cannot finish over, so it is put back
+        files.write("list.md", "phone list\n")
+
+        assertEquals(SyncResult.Conflict(listOf("list.md")), sync())
+
+        assertEquals("phone plan\n", files.read("plan"))
+        assertEquals("<<<<<<< Pixel\nphone list\n=======\nlaptop list\n>>>>>>> remote\n", files.read("list.md"))
+    }
+
+    @Test
     fun aFileBothSidesAddedHoldsBothVersions() {
         laptop.write("to do café.md", "laptop list\n")
         laptop.commitAndPush("laptop todo")

@@ -364,9 +364,11 @@ class SafeSyncSoakTest {
                 if (id in written && id !in objects(repo.gitDir)) discarded += id
             }
 
-            /** Names changed from [from] to [to], ignoring case, where a rename by case alone is no change. */
+            /** Names changed from [from] to [to], ignoring case, where a rename by case alone is no change if the folder ignores case too. */
             private fun changed(from: String, to: String): List<String> {
                 val changes = repoGit.diff(from, to)
+                if (!repoGit.ignoreCase) return changes.map { it.path.lowercase() }
+
                 fun key(change: Change) = when {
                     change.newMode == Change.ABSENT -> change.path.lowercase() to change.oldBlob
                     change.oldMode == Change.ABSENT -> change.path.lowercase() to change.newBlob
