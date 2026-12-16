@@ -279,6 +279,7 @@ backdate() { adb shell touch -m -d 2020-01-01T00:00:00 $FOLDER/$1; }
 # WorkManager runs a job forced before a periodic run is due only once its time comes, so this starts the one-off ones
 WM_JOBS=androidx.work.systemjobscheduler
 run_jobs() { for id in $(adb shell dumpsys jobscheduler | grep -oE "^  JOB $WM_JOBS:u[0-9a-z]+/[0-9]+: [0-9a-f]+ .*@$APP/" | sed -E 's|^  JOB [^/]*/([0-9]+):.*|\1|' | sort -u); do adb shell cmd jobscheduler run -f -n $WM_JOBS $APP $id >/dev/null; done; }
+rerun() { run_jobs; sleep 1; finished; }
 
 echo "== Automatic syncs"
 adb shell pm grant $APP android.permission.POST_NOTIFICATIONS
@@ -311,8 +312,8 @@ auto_on
 worker_done
 backdate unseen.md
 adb shell appops set --uid $APP MANAGE_EXTERNAL_STORAGE default
-run_jobs
-worker_done
+# Android kills the app for it, and as it starts again WorkManager puts its jobs off, the one forced to start it too
+within "no sync worker finished" rerun
 adb shell appops set --uid $APP MANAGE_EXTERNAL_STORAGE allow
 adb shell am start -n $APP/.MainActivity >/dev/null
 await "SafeGit had no access to the folder."
